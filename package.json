@@ -1,0 +1,12 @@
+{
+  "name": "azhar-bot-v2",
+  "version": "4.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.18",
+    "pino": "^9.5.0"
+  }
+}
