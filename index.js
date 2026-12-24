@@ -29,8 +29,10 @@ const CONFIG = {
     composingMaxSec: 4,
     workStartHour: 9,          // بداية ساعات الإرسال (9 صباحاً)
     workEndHour: 21,           // نهاية ساعات الإرسال (9 مساءً)
+    checkOnWhatsApp: true,     // يُعطَّل تلقائياً للجلسة إذا أرجع bad-request
     maxConsecutiveErrors: 3,   // إيقاف تلقائي عند 3 أخطاء متتالية
     pairMaxRestarts: 3,
+    reconnectMaxAttempts: 3,
     connectTimeoutMs: 120000,
     numbersFile: 'numbers.txt'
 };
@@ -65,7 +67,7 @@ const todayStr = () => new Date().toISOString().slice(0, 10);
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 
 let isStopping = false;
-let currentSock = null;
+let sessionCtx = { sock: null, alive: false, reconnecting: false };
 
 // ================= أدوات مساعدة =================
 function log(msg) {
@@ -262,7 +264,6 @@ async function connectWithRestart(requestCode = false) {
     throw new Error('تجاوز الحد الأقصى لمحاولات إعادة الفتح بعد 515');
 }
 
-// مستمع إلغاء الاشتراك التلقائي (opt-out)
 function attachOptOutListener(sock, state) {
     sock.ev.on('messages.upsert', ({ messages }) => {
         for (const msg of messages || []) {
@@ -277,8 +278,7 @@ function attachOptOutListener(sock, state) {
             ).trim().toLowerCase();
 
             if (!text) continue;
-            const matched = OPT_OUT_WORDS.some(w => text === w.toLowerCase());
-            if (!matched) continue;
+            if (!OPT_OUT_WORDS.some(w => text === w.toLowerCase())) continue;
 
             const senderNum = jid.split('@')[0].replace(/\D/g, '');
             if (senderNum && !state.doNotContact.includes(senderNum)) {
@@ -286,6 +286,49 @@ function attachOptOutListener(sock, state) {
                 saveState(state);
                 log(`🚫 تم إضافة ${senderNum} لقائمة عدم الإزعاج بناءً على طلبه.`);
             }
+        }
+    });
+}
+
+function attachAutoReconnect(state) {
+    if (!sessionCtx.sock) return;
+    sessionCtx.sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
+        if (connection !== 'close' || isStopping || !sessionCtx.alive || sessionCtx.reconnecting) {
+            return;
+        }
+
+        const code = lastDisconnect?.error?.output?.statusCode;
+        if (code === DisconnectReason.loggedOut || code === 401) {
+            sessionCtx.alive = false;
+            log(`🛑 تم تسجيل الخروج من الحساب (401) — إيقاف الجلسة.`);
+            return;
+        }
+
+        sessionCtx.reconnecting = true;
+        log(`⚠ انقطع الاتصال (كود: ${code}) — جاري إعادة التوصيل...`);
+
+        let ok = false;
+        for (let attempt = 1; attempt <= CONFIG.reconnectMaxAttempts; attempt++) {
+            if (isStopping) break;
+            await delay(attempt * 5000);
+            try {
+                const newSock = await connectWithRestart(false);
+                sessionCtx.sock = newSock;
+                sessionCtx.reconnecting = false;
+                attachOptOutListener(newSock, state);
+                attachAutoReconnect(state);
+                log(`✅ تم إعادة الاتصال بنجاح (محاولة ${attempt}).`);
+                ok = true;
+                break;
+            } catch (e) {
+                log(`⚠ فشل إعادة الاتصال (${attempt}/${CONFIG.reconnectMaxAttempts}): ${e.message}`);
+            }
+        }
+
+        if (!ok) {
+            sessionCtx.reconnecting = false;
+            sessionCtx.alive = false;
+            log(`❌ فشل كل محاولات إعادة الاتصال.`);
         }
     });
 }
@@ -300,11 +343,11 @@ async function pairAccount() {
     log(`▶ بدء ربط ${ACCOUNT.name} (+${ACCOUNT.phone})...`);
     try {
         const sock = await connectWithRestart(true);
-        currentSock = sock;
+        sessionCtx.sock = sock;
         log(`✅ تم ربط ${ACCOUNT.name} بنجاح!`);
         await delay(1500);
         try { sock.end(); } catch (_) {}
-        currentSock = null;
+        sessionCtx.sock = null;
     } catch (e) {
         log(`❌ فشل الربط: ${e.message}`);
     }
@@ -335,12 +378,18 @@ function showStatus() {
     console.log('════════════════════════════════════════\n');
 }
 
+async function waitWhileReconnecting() {
+    while (sessionCtx.reconnecting && !isStopping) {
+        await delay(1000);
+    }
+}
+
 async function runBroadcast(mode = 'run') {
     const isTest = mode === 'test';
     const isRetry = mode === 'retry';
 
     if (!isRegistered()) {
-        console.error('❌ الحساب غير مربوط! اختر الربط أولاً (node index.js pair).');
+        console.error('❌ الحساب غير مربوط! نفّذ: node index.js pair');
         return;
     }
 
@@ -372,12 +421,12 @@ async function runBroadcast(mode = 'run') {
         return;
     }
 
-    let sock;
     try {
         console.log(`🔌 جاري الاتصال بـ ${ACCOUNT.name}...`);
-        sock = await connectWithRestart(false);
-        currentSock = sock;
+        const sock = await connectWithRestart(false);
+        sessionCtx = { sock, alive: true, reconnecting: false };
         attachOptOutListener(sock, state);
+        attachAutoReconnect(state);
         log(`✅ متصل وجاهز.`);
     } catch (e) {
         log(`❌ فشل الاتصال: ${e.message}`);
@@ -385,11 +434,15 @@ async function runBroadcast(mode = 'run') {
         return;
     }
 
+    let checkOnWhatsAppEnabled = CONFIG.checkOnWhatsApp;
     let consecutiveErrors = 0;
     let processed = 0;
 
     for (const num of queue) {
-        if (isStopping) break;
+        if (isStopping || !sessionCtx.alive) break;
+        await waitWhileReconnecting();
+        if (isStopping || !sessionCtx.alive) break;
+
         if (!isTest && !isWithinWorkingHours()) {
             log(`🌙 انتهت ساعات العمل — إيقاف آمن وحفظ التقدم.`);
             break;
@@ -401,26 +454,44 @@ async function runBroadcast(mode = 'run') {
         if (state.doNotContact.includes(num)) continue;
 
         const jidInput = `${num}@s.whatsapp.net`;
+        let targetJid = jidInput;
+        let step = 'init';
+
         try {
-            const [check] = await sock.onWhatsApp(jidInput);
-            if (!check?.exists) {
-                state.targets[num] = { status: 'skipped', at: new Date().toISOString() };
-                saveState(state);
-                processed++;
-                consecutiveErrors = 0;
-                log(`${num} ⏭ مش على واتساب`);
-                await delay(rand(4, 8) * 1000);
-                continue;
+            if (checkOnWhatsAppEnabled) {
+                step = 'onWhatsApp';
+                try {
+                    const res = await sessionCtx.sock.onWhatsApp(num);
+                    const check = Array.isArray(res) ? res[0] : null;
+                    if (!check?.exists) {
+                        state.targets[num] = { status: 'skipped', at: new Date().toISOString() };
+                        saveState(state);
+                        processed++;
+                        consecutiveErrors = 0;
+                        log(`${num} ⏭ مش على واتساب`);
+                        await delay(rand(4, 8) * 1000);
+                        continue;
+                    }
+                    targetJid = check.jid || jidInput;
+                } catch (checkErr) {
+                    const msg = checkErr?.message || String(checkErr);
+                    if (/bad-request|400/i.test(msg)) {
+                        checkOnWhatsAppEnabled = false;
+                        log(`⚠ onWhatsApp أرجعت bad-request — سيتم تخطي الفحص تلقائياً والإرسال مباشرة.`);
+                    } else {
+                        throw checkErr;
+                    }
+                }
             }
 
-            const targetJid = check.jid || jidInput;
             try {
-                await sock.sendPresenceUpdate('composing', targetJid);
+                await sessionCtx.sock.sendPresenceUpdate('composing', targetJid);
                 await delay(rand(CONFIG.composingMinSec, CONFIG.composingMaxSec) * 1000);
             } catch (_) {}
 
-            await sock.sendMessage(targetJid, { text: MESSAGE_TEXT });
-            await sock.sendPresenceUpdate('paused', targetJid).catch(() => {});
+            step = 'sendMessage';
+            await sessionCtx.sock.sendMessage(targetJid, { text: MESSAGE_TEXT });
+            await sessionCtx.sock.sendPresenceUpdate('paused', targetJid).catch(() => {});
 
             state.sentToday += 1;
             state.targets[num] = { status: 'sent', jid: targetJid, at: new Date().toISOString() };
@@ -430,14 +501,21 @@ async function runBroadcast(mode = 'run') {
             log(`${num} ✅ (${state.sentToday}/${limit}) | ${processed}/${queue.length}`);
         } catch (err) {
             consecutiveErrors += 1;
-            log(`${num} ❌ ${err.message} (أخطاء متتالية: ${consecutiveErrors}/${CONFIG.maxConsecutiveErrors})`);
+            const code = err?.output?.statusCode || err?.data?.statusCode || '';
+            const codeText = code ? ` (${code})` : '';
+            log(`${num} ❌ [${step}] ${err.message}${codeText} (أخطاء متتالية: ${consecutiveErrors}/${CONFIG.maxConsecutiveErrors})`);
 
-            if (/banned|blocked|forbidden|logged out|401|429/i.test(err.message)) {
+            if (/banned|blocked|forbidden|logged out|401|429/i.test(`${err.message} ${code}`)) {
                 log(`🛑 تنبيه حرج من واتساب — إيقاف فوري لحماية الحساب!`);
                 break;
             }
 
-            state.targets[num] = { status: 'failed', error: err.message, at: new Date().toISOString() };
+            state.targets[num] = {
+                status: 'failed',
+                step,
+                error: err.message,
+                at: new Date().toISOString()
+            };
             saveState(state);
 
             if (consecutiveErrors >= CONFIG.maxConsecutiveErrors) {
@@ -451,7 +529,7 @@ async function runBroadcast(mode = 'run') {
             break;
         }
 
-        if (state.sentToday < limit && !isStopping) {
+        if (state.sentToday < limit && !isStopping && sessionCtx.alive) {
             const waitSec = rand(CONFIG.delayMinSec, CONFIG.delayMaxSec);
             process.stdout.write(`   ⏳ انتظار ${waitSec} ثانية...\r`);
             await delay(waitSec * 1000);
@@ -459,8 +537,11 @@ async function runBroadcast(mode = 'run') {
     }
 
     log('\n✅ انتهت الجلسة.');
-    try { sock.end(); } catch (_) {}
-    currentSock = null;
+    sessionCtx.alive = false;
+    if (sessionCtx.sock) {
+        try { sessionCtx.sock.end(); } catch (_) {}
+        sessionCtx.sock = null;
+    }
     releaseLock();
 }
 
@@ -471,7 +552,7 @@ async function menu() {
 
     while (true) {
         console.log('\n╔══════════════════════════════════════╗');
-        console.log('║      بوت تانية ثانوي أزهر v6.0      ║');
+        console.log('║      بوت تانية ثانوي أزهر v7.0      ║');
         console.log('║        01207309047 (حساب واحد)       ║');
         console.log('╠══════════════════════════════════════╣');
         console.log('║ 1) ربط الحساب (Pairing Code)         ║');
@@ -499,9 +580,10 @@ async function menu() {
 function gracefulShutdown(signal) {
     if (isStopping) return;
     isStopping = true;
+    sessionCtx.alive = false;
     log(`\n⏹ تم استلام ${signal} — إغلاق آمن...`);
-    if (currentSock) {
-        try { currentSock.end(); } catch (_) {}
+    if (sessionCtx.sock) {
+        try { sessionCtx.sock.end(); } catch (_) {}
     }
     releaseLock();
     process.exit(0);
