@@ -14,49 +14,71 @@ const path = require('path');
 const readline = require('readline');
 
 // ================= الإعدادات =================
-const ACCOUNTS = [
-    { id: 'acc1', name: 'الأساسي - مصري', phone: '201207309047' },
-    { id: 'acc2', name: 'احتياطي 1 - لاوس', phone: '8562052709624' },
-    { id: 'acc3', name: 'احتياطي 2 - لاوس', phone: '8562056463689' },
-    { id: 'acc4', name: 'احتياطي 3 - لاوس', phone: '8562052243772' },
-    { id: 'acc5', name: 'bot - أردني', phone: '962777333087' }
-];
+const ACCOUNT = {
+    id: 'acc1',
+    name: 'الأساسي - مصري',
+    phone: '201207309047'
+};
 
 const CONFIG = {
-    delayMinSec: 35,
-    delayMaxSec: 75,
+    limitPerDay: 25,           // الحد اليومي المخفّض للرسائل
+    testLimit: 5,              // عدد رسائل وضع التجربة
+    delayMinSec: 60,           // أقل فاصل زمني بين كل رسالة (ثانية)
+    delayMaxSec: 120,          // أكبر فاصل زمني بين كل رسالة (ثانية)
     composingMinSec: 2,
-    composingMaxSec: 5,
-    limitPerAccount: 75,
-    testLimit: 10,
+    composingMaxSec: 4,
+    workStartHour: 9,          // بداية ساعات الإرسال (9 صباحاً)
+    workEndHour: 21,           // نهاية ساعات الإرسال (9 مساءً)
+    maxConsecutiveErrors: 3,   // إيقاف تلقائي عند 3 أخطاء متتالية
+    pairMaxRestarts: 3,
+    connectTimeoutMs: 120000,
     numbersFile: 'numbers.txt'
 };
 
-const MESSAGE_VARIANTS = [
-    "📢 دعوة لطلاب الصف الثاني الثانوي الأزهري\n\nالسلام عليكم ورحمة الله وبركاته 🌹\n\nإلى زملائنا طلاب الصف الثاني الثانوي الأزهري، ندعوكم للانضمام إلى جروبنا التعليمي المخصص لطلاب الصف الثاني الثانوي الأزهري.\n\n🎓 جروب تانية ثانوي أزهر\n\nهدفنا إننا نجمع زملاءنا في مكان واحد لتبادل:\n📚 الملخصات والمذكرات التعليمية.\n📝 المراجعات والمعلومات الدراسية.\n💡 المناقشات وتبادل الفوائد.\n🤝 التعاون ومساعدة بعضنا في رحلتنا الدراسية.\n\nنسعى لتكوين مجتمع طلابي مميز، قائم على التعاون والاحترام والاستفادة.\n\n🔗 رابط الانضمام للجروب:\nhttps://chat.whatsapp.com/Di77Y4bbdyiByvQmUvIYeg?s=cl&p=a&iam=2\n\n✨ وجودك معانا إضافة لينا، ونتمنى لك دوام التوفيق والنجاح.\n\nإدارة الجروب 🌹",
+const MESSAGE_TEXT =
+    "📢 دعوة لطلاب الصف الثاني الثانوي الأزهري\n\n" +
+    "السلام عليكم ورحمة الله وبركاته 🌹\n\n" +
+    "إلى زملائنا طلاب الصف الثاني الثانوي الأزهري، ندعوكم للانضمام إلى جروبنا التعليمي المخصص لطلاب الصف الثاني الثانوي الأزهري.\n\n" +
+    "🎓 جروب تانية ثانوي أزهر\n\n" +
+    "هدفنا إننا نجمع زملاءنا في مكان واحد لتبادل:\n" +
+    "📚 الملخصات والمذكرات التعليمية.\n" +
+    "📝 المراجعات والمعلومات الدراسية.\n" +
+    "💡 المناقشات وتبادل الفوائد.\n" +
+    "🤝 التعاون ومساعدة بعضنا في رحلتنا الدراسية.\n\n" +
+    "🔗 رابط الانضمام للجروب:\n" +
+    "https://chat.whatsapp.com/Di77Y4bbdyiByvQmUvIYeg?s=cl&p=a&iam=2\n\n" +
+    "✨ وجودك معانا إضافة لينا، ونتمنى لك دوام التوفيق والنجاح.\n\n" +
+    "إدارة الجروب 🌹\n\n" +
+    "(إذا لا ترغب في استلام رسائل أخرى، أرسل كلمة: إيقاف)";
 
-    "📢 دعوة لطلاب الصف الثاني الثانوي الأزهري\n\nالسلام عليكم ورحمة الله وبركاته 🌷\n\nإلى زملائنا طلاب الصف الثاني الثانوي الأزهري، ندعوكم للانضمام إلى جروبنا التعليمي المخصص لطلاب الصف الثاني الثانوي الأزهري.\n\n🎓 جروب تانية ثانوي أزهر\n\nهدفنا إننا نجمع زملاءنا في مكان واحد لتبادل:\n📚 الملخصات والمذكرات التعليمية\n📝 المراجعات والمعلومات الدراسية\n💡 المناقشات وتبادل الفوائد\n🤝 التعاون ومساعدة بعضنا في رحلتنا الدراسية\n\nنسعى لتكوين مجتمع طلابي مميز، قائم على التعاون والاحترام والاستفادة.\n\n🔗 رابط الانضمام للجروب:\nhttps://chat.whatsapp.com/Di77Y4bbdyiByvQmUvIYeg?s=cl&p=a&iam=2\n\n✨ وجودك معانا إضافة لينا، ونتمنى لك دوام التوفيق والنجاح.\n\nإدارة الجروب 🌹",
-
-    "📢 دعوة لطلاب الصف الثاني الثانوي الأزهري\n\nالسلام عليكم ورحمة الله وبركاته 🌸\n\nإلى زملائنا طلاب الصف الثاني الثانوي الأزهري، ندعوكم للانضمام إلى جروبنا التعليمي المخصص لطلاب الصف الثاني الثانوي الأزهري.\n\n🎓 جروب تانية ثانوي أزهر\n\nهدفنا إننا نجمع زملاءنا في مكان واحد لتبادل:\n📚 الملخصات والمذكرات التعليمية.\n📝 المراجعات والمعلومات الدراسية.\n💡 المناقشات وتبادل الفوائد.\n🤝 التعاون ومساعدة بعضنا في رحلتنا الدراسية.\n\nنسعى لتكوين مجتمع طلابي مميز، قائم على التعاون والاحترام والاستفادة.\n\n🔗 رابط الانضمام للجروب:\nhttps://chat.whatsapp.com/Di77Y4bbdyiByvQmUvIYeg?s=cl&p=a&iam=2\n\n✨ وجودك معانا إضافة لينا، ونتمنى لك دوام التوفيق والنجاح.\n\nإدارة الجروب 🌹",
-
-    "📢 دعوة لطلاب الصف الثاني الثانوي الأزهري\n\nالسلام عليكم ورحمة الله وبركاته 🌹\n\nإلى زملائنا طلاب الصف الثاني الثانوي الأزهري، ندعوكم للانضمام إلى جروبنا التعليمي المخصص لطلاب الصف الثاني الثانوي الأزهري.\n\n🎓 جروب تانية ثانوي أزهر\n\nهدفنا إننا نجمع زملاءنا في مكان واحد لتبادل:\n📚 الملخصات والمذكرات التعليمية.\n📝 المراجعات والمعلومات الدراسية.\n💡 المناقشات وتبادل الفوائد.\n🤝 التعاون ومساعدة بعضنا في رحلتنا الدراسية.\n\nنسعى لتكوين مجتمع طلابي مميز، قائم على التعاون والاحترام والاستفادة.\n\n🔗 رابط الانضمام للجروب:\nhttps://chat.whatsapp.com/Di77Y4bbdyiByvQmUvIYeg?s=cl&p=a&iam=2\n\n✨ وجودك معانا إضافة لينا، ونتمنى لك دوام التوفيق والنجاح.\n\nإدارة الجروب 🌷",
-
-    "📢 دعوة لطلاب الصف الثاني الثانوي الأزهري\n\nالسلام عليكم ورحمة الله وبركاته 🌹\n\nإلى زملائنا طلاب الصف الثاني الثانوي الأزهري، ندعوكم للانضمام إلى جروبنا التعليمي المخصص لطلاب الصف الثاني الثانوي الأزهري.\n\n🎓 جروب تانية ثانوي أزهر\n\nهدفنا إننا نجمع زملاءنا في مكان واحد لتبادل:\n📚 الملخصات والمذكرات التعليمية.\n📝 المراجعات والمعلومات الدراسية.\n💡 المناقشات وتبادل الفوائد.\n🤝 التعاون ومساعدة بعضنا في رحلتنا الدراسية.\n\nنسعى لتكوين مجتمع طلابي مميز، قائم على التعاون والاحترام والاستفادة.\n\n🔗 رابط الانضمام للجروب:\nhttps://chat.whatsapp.com/Di77Y4bbdyiByvQmUvIYeg?s=cl&p=a&iam=2\n\n✨ وجودك معانا إضافة لينا، ونتمنى لك دوام التوفيق والنجاح.\n\nإدارة الجروب 🌹\n—"
-];
+const OPT_OUT_WORDS = ['إيقاف', 'ايقاف', 'إلغاء', 'الغاء', 'وقف', 'لا', 'stop', 'unsubscribe'];
 
 const AUTH_DIR = 'auth';
 const STATE_FILE = 'state.json';
 const LOCK_FILE = 'bot.lock';
+const LOG_FILE = 'bot.log';
+
 const logger = pino({ level: 'silent' });
 const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const todayStr = () => new Date().toISOString().slice(0, 10);
 
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 
-// ================= أدوات =================
+let isStopping = false;
+let currentSock = null;
+
+// ================= أدوات مساعدة =================
+function log(msg) {
+    const time = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    console.log(msg);
+    try {
+        fs.appendFileSync(LOG_FILE, `[${time}] ${msg}\n`, 'utf8');
+    } catch (_) {}
+}
+
 function atomicWrite(file, content) {
-    const tmp = file + '.tmp';
-    fs.writeFileSync(tmp, content);
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, content, 'utf8');
     fs.renameSync(tmp, file);
 }
 
@@ -66,14 +88,17 @@ function loadState() {
             const s = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
             if (s.date !== todayStr()) {
                 s.date = todayStr();
-                s.accountSentToday = {};
+                s.sentToday = 0;
             }
             s.targets = s.targets || {};
-            s.accountSentToday = s.accountSentToday || {};
+            s.doNotContact = Array.isArray(s.doNotContact) ? s.doNotContact : [];
+            s.sentToday = Number(s.sentToday) || 0;
             return s;
-        } catch (_) {}
+        } catch (err) {
+            log(`⚠ تعذر قراءة ${STATE_FILE}: ${err.message}`);
+        }
     }
-    return { date: todayStr(), targets: {}, accountSentToday: {} };
+    return { date: todayStr(), sentToday: 0, targets: {}, doNotContact: [] };
 }
 
 function saveState(state) {
@@ -93,28 +118,66 @@ function loadNumbers() {
     )];
 }
 
+function isWithinWorkingHours() {
+    const hour = new Date().getHours();
+    return hour >= CONFIG.workStartHour && hour < CONFIG.workEndHour;
+}
+
 function acquireLock() {
     if (fs.existsSync(LOCK_FILE)) {
         const pid = parseInt(fs.readFileSync(LOCK_FILE, 'utf8'), 10);
         let alive = false;
-        try { process.kill(pid, 0); alive = true; } catch (_) {}
+        if (!Number.isNaN(pid)) {
+            try { process.kill(pid, 0); alive = true; } catch (_) {}
+        }
         if (alive && pid !== process.pid) {
             console.error(`🛑 البوت شغال بالفعل (PID: ${pid})`);
             process.exit(1);
         }
     }
-    fs.writeFileSync(LOCK_FILE, String(process.pid));
+    fs.writeFileSync(LOCK_FILE, String(process.pid), 'utf8');
 }
 
 function releaseLock() {
     try { fs.unlinkSync(LOCK_FILE); } catch (_) {}
 }
 
+function getAuthPath() {
+    return path.join(AUTH_DIR, ACCOUNT.id);
+}
+
+function isRegistered() {
+    const credsPath = path.join(getAuthPath(), 'creds.json');
+    if (!fs.existsSync(credsPath)) return false;
+    try {
+        const creds = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
+        return Boolean(creds.registered || creds.me?.id);
+    } catch (_) {
+        return false;
+    }
+}
+
+function resetAuth() {
+    const dir = getAuthPath();
+    if (fs.existsSync(dir)) {
+        fs.rmSync(dir, { recursive: true, force: true });
+        log(`🧹 تم حذف جلسة ${ACCOUNT.name} بنجاح.`);
+    } else {
+        console.log(`ℹ لا توجد جلسة محفوظة حالياً.`);
+    }
+}
+
 // ================= واتساب =================
-async function openSocket(acc, requestCode = false) {
-    const { state, saveCreds } = await useMultiFileAuthState(path.join(AUTH_DIR, acc.id));
+async function openSocket(requestCode = false) {
+    const authPath = getAuthPath();
+    fs.mkdirSync(authPath, { recursive: true });
+    const { state, saveCreds } = await useMultiFileAuthState(authPath);
+
     let version;
-    try { version = (await fetchLatestBaileysVersion()).version; } catch (_) {}
+    try {
+        const latest = await fetchLatestBaileysVersion();
+        version = latest.version;
+    } catch (_) {}
 
     const sock = makeWASocket({
         version,
@@ -134,241 +197,270 @@ async function openSocket(acc, requestCode = false) {
     sock.ev.on('creds.update', saveCreds);
 
     if (requestCode && !sock.authState.creds.registered) {
-        const phone = acc.phone.replace(/[^0-9]/g, '');
         await delay(1500);
-        const code = await sock.requestPairingCode(phone);
+        const code = await sock.requestPairingCode(ACCOUNT.phone);
         const formatted = code.match(/.{1,4}/g)?.join('-') || code;
         console.log('\n════════════════════════════════════════');
-        console.log(`🔑 رمز الاقتران (${acc.name} - +${phone}):`);
+        console.log(`🔑 رمز الاقتران (${ACCOUNT.name} - +${ACCOUNT.phone}):`);
         console.log(`   👉  ${formatted}`);
-        console.log('📲 الإعدادات ← الأجهزة المرتبطة ← ربط جهاز ← الربط برقم الهاتف');
+        console.log('📲 واتساب ← الأجهزة المرتبطة ← ربط جهاز ← الربط برقم الهاتف');
         console.log('════════════════════════════════════════\n');
     }
+
     return sock;
 }
 
-function waitForOpen(sock, timeoutMs = 120000) {
+function waitForOpen(sock, timeoutMs = CONFIG.connectTimeoutMs) {
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
             sock.ev.off('connection.update', onUpdate);
             reject(new Error('انتهى وقت انتظار الاتصال'));
         }, timeoutMs);
 
+        const cleanup = () => {
+            clearTimeout(timer);
+            sock.ev.off('connection.update', onUpdate);
+        };
+
         const onUpdate = ({ connection, lastDisconnect }) => {
             if (connection === 'open') {
-                clearTimeout(timer);
-                sock.ev.off('connection.update', onUpdate);
-                resolve();
+                cleanup();
+                resolve('open');
             } else if (connection === 'close') {
+                cleanup();
                 const code = lastDisconnect?.error?.output?.statusCode;
-                if (code === DisconnectReason.loggedOut) {
-                    clearTimeout(timer);
-                    sock.ev.off('connection.update', onUpdate);
-                    reject(new Error('تم تسجيل الخروج'));
+                if (code === DisconnectReason.restartRequired || code === 515) {
+                    resolve('restart');
+                } else if (code === DisconnectReason.loggedOut || code === 401) {
+                    reject(new Error('تم تسجيل الخروج أو رفض الجلسة (401)'));
+                } else if (code === DisconnectReason.badSession) {
+                    reject(new Error('جلسة تالفة — نفّذ reset ثم أعد الربط'));
+                } else {
+                    reject(new Error(`انقطع الاتصال (كود: ${code ?? 'غير معروف'})`));
                 }
             }
         };
+
         sock.ev.on('connection.update', onUpdate);
     });
 }
 
-// ================= الأوامر =================
-async function pairAll() {
-    console.log(`\n🔗 بدء ربط ${ACCOUNTS.length} حسابات...\n`);
-    for (const acc of ACCOUNTS) {
-        const credsPath = path.join(AUTH_DIR, acc.id, 'creds.json');
-        if (fs.existsSync(credsPath)) {
-            console.log(`✅ ${acc.name} مربوط بالفعل — تخطي.`);
-            continue;
-        }
-        console.log(`▶️ ربط: ${acc.name} (+${acc.phone})`);
-        try {
-            const sock = await openSocket(acc, true);
-            await waitForOpen(sock);
-            console.log(`✅ تم ربط ${acc.name} بنجاح!`);
+async function connectWithRestart(requestCode = false) {
+    let sock = await openSocket(requestCode);
+    for (let attempt = 0; attempt <= CONFIG.pairMaxRestarts; attempt++) {
+        const status = await waitForOpen(sock);
+        if (status === 'open') return sock;
+
+        if (status === 'restart') {
+            log(`🔄 تم استلام كود 515 — جاري إعادة الفتح لإكمال الاتصال...`);
             try { sock.end(); } catch (_) {}
-        } catch (e) {
-            console.error(`❌ فشل ربط ${acc.name}: ${e.message}`);
+            await delay(1200);
+            sock = await openSocket(false);
         }
-        await delay(3000);
     }
-    console.log('\n🎉 انتهى الربط.');
+    try { sock.end(); } catch (_) {}
+    throw new Error('تجاوز الحد الأقصى لمحاولات إعادة الفتح بعد 515');
+}
+
+// مستمع إلغاء الاشتراك التلقائي (opt-out)
+function attachOptOutListener(sock, state) {
+    sock.ev.on('messages.upsert', ({ messages }) => {
+        for (const msg of messages || []) {
+            if (!msg.message || msg.key?.fromMe) continue;
+            const jid = msg.key?.remoteJid || '';
+            if (jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
+
+            const text = (
+                msg.message.conversation ||
+                msg.message.extendedTextMessage?.text ||
+                ''
+            ).trim().toLowerCase();
+
+            if (!text) continue;
+            const matched = OPT_OUT_WORDS.some(w => text === w.toLowerCase());
+            if (!matched) continue;
+
+            const senderNum = jid.split('@')[0].replace(/\D/g, '');
+            if (senderNum && !state.doNotContact.includes(senderNum)) {
+                state.doNotContact.push(senderNum);
+                saveState(state);
+                log(`🚫 تم إضافة ${senderNum} لقائمة عدم الإزعاج بناءً على طلبه.`);
+            }
+        }
+    });
+}
+
+// ================= الأوامر =================
+async function pairAccount() {
+    if (isRegistered()) {
+        log(`✅ الحساب ${ACCOUNT.name} (+${ACCOUNT.phone}) مربوط بالفعل.`);
+        return;
+    }
+
+    log(`▶ بدء ربط ${ACCOUNT.name} (+${ACCOUNT.phone})...`);
+    try {
+        const sock = await connectWithRestart(true);
+        currentSock = sock;
+        log(`✅ تم ربط ${ACCOUNT.name} بنجاح!`);
+        await delay(1500);
+        try { sock.end(); } catch (_) {}
+        currentSock = null;
+    } catch (e) {
+        log(`❌ فشل الربط: ${e.message}`);
+    }
 }
 
 function showStatus() {
     const numbers = loadNumbers();
     const state = loadState();
     const targets = state.targets || {};
+
     const sent = Object.values(targets).filter(t => t.status === 'sent').length;
     const skipped = Object.values(targets).filter(t => t.status === 'skipped').length;
     const failed = Object.values(targets).filter(t => t.status === 'failed').length;
+    const remaining = numbers.filter(n => !targets[n] && !state.doNotContact.includes(n)).length;
 
     console.log('\n════════════════════════════════════════');
+    console.log(`📱 الحساب: ${ACCOUNT.name} (+${ACCOUNT.phone})`);
+    console.log(`🔗 الحالة: ${isRegistered() ? '🟢 مربوط' : '⚪ غير مربوط'}`);
+    console.log(`📅 التاريخ: ${state.date}`);
+    console.log(`🕒 ساعات العمل: ${CONFIG.workStartHour}:00 - ${CONFIG.workEndHour}:00`);
+    console.log(`📊 رسائل اليوم: ${state.sentToday}/${CONFIG.limitPerDay}`);
     console.log(`📋 إجمالي الأرقام: ${numbers.length}`);
     console.log(`✅ تم الإرسال: ${sent}`);
-    console.log(`⏭️  مش على واتساب: ${skipped}`);
+    console.log(`⏭  مش على واتساب: ${skipped}`);
+    console.log(`🚫 قائمة عدم الإزعاج: ${state.doNotContact.length}`);
     console.log(`❌ فشل: ${failed}`);
-    console.log(`⏳ متبقي: ${numbers.length - sent - skipped}`);
-    console.log('— رسائل اليوم لكل حساب —');
-    ACCOUNTS.forEach(acc => {
-        console.log(`   • ${acc.name}: ${state.accountSentToday[acc.id] || 0}/${CONFIG.limitPerAccount}`);
-    });
+    console.log(`⏳ متبقي: ${remaining}`);
     console.log('════════════════════════════════════════\n');
 }
 
-async function runBroadcast(isTest = false) {
+async function runBroadcast(mode = 'run') {
+    const isTest = mode === 'test';
+    const isRetry = mode === 'retry';
+
+    if (!isRegistered()) {
+        console.error('❌ الحساب غير مربوط! اختر الربط أولاً (node index.js pair).');
+        return;
+    }
+
+    if (!isTest && !isWithinWorkingHours()) {
+        log(`🌙 خارج ساعات العمل (${CONFIG.workStartHour}:00 - ${CONFIG.workEndHour}:00). جرّب لاحقاً.`);
+        return;
+    }
+
     acquireLock();
     const numbers = loadNumbers();
     const state = loadState();
-    const targets = state.targets;
-    const remaining = numbers.filter(n => !targets[n]);
+    const limit = isTest ? Math.min(CONFIG.testLimit, CONFIG.limitPerDay) : CONFIG.limitPerDay;
 
-    console.log(`\n📋 الإجمالي: ${numbers.length} | متبقي: ${remaining.length}`);
-    if (remaining.length === 0) {
-        console.log('✅ كل الأرقام تمت معالجتها!');
+    if (state.sentToday >= limit) {
+        log(`🛑 وصلت للحد اليومي (${state.sentToday}/${limit}). كمّل بكرة.`);
         releaseLock();
         return;
     }
 
-    const limit = isTest ? CONFIG.testLimit : CONFIG.limitPerAccount;
-    const sessions = [];
+    const queue = (isRetry
+        ? numbers.filter(n => state.targets[n]?.status === 'failed')
+        : numbers.filter(n => !state.targets[n])
+    ).filter(n => !state.doNotContact.includes(n));
 
-    for (let i = 0; i < ACCOUNTS.length; i++) {
-        const acc = ACCOUNTS[i];
-        if (!fs.existsSync(path.join(AUTH_DIR, acc.id, 'creds.json'))) {
-            console.log(`⏭️ تخطي ${acc.name}: غير مربوط.`);
-            continue;
-        }
-        console.log(`🔌 توصيل ${acc.name}...`);
-        try {
-            const sock = await openSocket(acc);
-            await waitForOpen(sock);
-            const session = {
-                acc,
-                index: i,
-                sock,
-                alive: true,
-                message: MESSAGE_VARIANTS[i % MESSAGE_VARIANTS.length]
-            };
-            sessions.push(session);
-
-            // إعادة توصيل تلقائية
-            const attachReconnect = (s) => {
-                s.sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
-                    if (connection === 'close') {
-                        const code = lastDisconnect?.error?.output?.statusCode;
-                        if (code === DisconnectReason.loggedOut) {
-                            s.alive = false;
-                            console.log(`🛑 ${s.acc.name} خرج من الحساب — استبعاد.`);
-                            return;
-                        }
-                        if (!s.alive) return;
-                        console.log(`⚠️ ${s.acc.name} انقطع (${code}) — جاري إعادة التوصيل...`);
-                        await delay(5000);
-                        try {
-                            const newSock = await openSocket(s.acc);
-                            await waitForOpen(newSock);
-                            s.sock = newSock;
-                            attachReconnect(s);
-                            console.log(`✅ تم إعادة توصيل ${s.acc.name}`);
-                        } catch (e) {
-                            console.error(`❌ فشل إعادة توصيل ${s.acc.name}: ${e.message}`);
-                            s.alive = false;
-                        }
-                    }
-                });
-            };
-            attachReconnect(session);
-        } catch (e) {
-            console.error(`❌ فشل توصيل ${acc.name}: ${e.message}`);
-        }
-    }
-
-    if (sessions.length === 0) {
-        console.error('❌ مفيش أي حساب مربوط! اختار 1 من القائمة أولاً.');
+    log(`\n📋 الإجمالي: ${numbers.length} | قائمة التشغيل (${mode}): ${queue.length} | الحد اليومي: ${limit}`);
+    if (queue.length === 0) {
+        log('✅ لا توجد أرقام في قائمة التشغيل الحالية.');
         releaseLock();
         return;
     }
 
-    console.log(`\n🔁 التبديل شغال بين ${sessions.length} حسابات (حد ${limit}/حساب)...\n`);
+    let sock;
+    try {
+        console.log(`🔌 جاري الاتصال بـ ${ACCOUNT.name}...`);
+        sock = await connectWithRestart(false);
+        currentSock = sock;
+        attachOptOutListener(sock, state);
+        log(`✅ متصل وجاهز.`);
+    } catch (e) {
+        log(`❌ فشل الاتصال: ${e.message}`);
+        releaseLock();
+        return;
+    }
 
-    let rr = 0, processed = 0;
+    let consecutiveErrors = 0;
+    let processed = 0;
 
-    for (const num of remaining) {
-        if (targets[num]) continue; // قفل عالمي ضد التكرار
-
-        let chosen = null;
-        for (let t = 0; t < sessions.length; t++) {
-            const cand = sessions[rr % sessions.length];
-            rr++;
-            if (!cand.alive) continue;
-            if ((state.accountSentToday[cand.acc.id] || 0) < limit) {
-                chosen = cand;
-                break;
-            }
-        }
-
-        if (!chosen) {
-            console.log('\n🛑 كل الحسابات وصلت للحد اليومي.');
+    for (const num of queue) {
+        if (isStopping) break;
+        if (!isTest && !isWithinWorkingHours()) {
+            log(`🌙 انتهت ساعات العمل — إيقاف آمن وحفظ التقدم.`);
             break;
         }
+        if (state.sentToday >= limit) {
+            log(`🛑 تم الوصول للحد اليومي (${state.sentToday}/${limit}).`);
+            break;
+        }
+        if (state.doNotContact.includes(num)) continue;
 
         const jidInput = `${num}@s.whatsapp.net`;
         try {
-            const [check] = await chosen.sock.onWhatsApp(jidInput);
+            const [check] = await sock.onWhatsApp(jidInput);
             if (!check?.exists) {
-                targets[num] = { status: 'skipped', at: new Date().toISOString() };
+                state.targets[num] = { status: 'skipped', at: new Date().toISOString() };
                 saveState(state);
-                console.log(`[${chosen.acc.id}] ${num} ⏭️ مش على واتساب`);
                 processed++;
+                consecutiveErrors = 0;
+                log(`${num} ⏭ مش على واتساب`);
                 await delay(rand(4, 8) * 1000);
                 continue;
             }
 
             const targetJid = check.jid || jidInput;
-
             try {
-                await chosen.sock.sendPresenceUpdate('composing', targetJid);
+                await sock.sendPresenceUpdate('composing', targetJid);
                 await delay(rand(CONFIG.composingMinSec, CONFIG.composingMaxSec) * 1000);
             } catch (_) {}
 
-            await chosen.sock.sendMessage(targetJid, { text: chosen.message });
-            await chosen.sock.sendPresenceUpdate('paused', targetJid).catch(() => {});
+            await sock.sendMessage(targetJid, { text: MESSAGE_TEXT });
+            await sock.sendPresenceUpdate('paused', targetJid).catch(() => {});
 
-            state.accountSentToday[chosen.acc.id] = (state.accountSentToday[chosen.acc.id] || 0) + 1;
-            targets[num] = {
-                status: 'sent',
-                account: chosen.acc.id,
-                jid: targetJid,
-                at: new Date().toISOString()
-            };
+            state.sentToday += 1;
+            state.targets[num] = { status: 'sent', jid: targetJid, at: new Date().toISOString() };
             saveState(state);
             processed++;
-            console.log(`[${chosen.acc.id}] ${num} ✅ (${state.accountSentToday[chosen.acc.id]}/${limit}) | ${processed}/${remaining.length}`);
-
+            consecutiveErrors = 0;
+            log(`${num} ✅ (${state.sentToday}/${limit}) | ${processed}/${queue.length}`);
         } catch (err) {
-            console.log(`[${chosen.acc.id}] ${num} ❌ ${err.message}`);
-            if (/banned|blocked|forbidden|logged out/i.test(err.message)) {
-                console.log(`🛑 ${chosen.acc.name} اتحظر/اتقفل — استبعاد!`);
-                chosen.alive = false;
-            } else {
-                targets[num] = { status: 'failed', error: err.message, at: new Date().toISOString() };
-                saveState(state);
+            consecutiveErrors += 1;
+            log(`${num} ❌ ${err.message} (أخطاء متتالية: ${consecutiveErrors}/${CONFIG.maxConsecutiveErrors})`);
+
+            if (/banned|blocked|forbidden|logged out|401|429/i.test(err.message)) {
+                log(`🛑 تنبيه حرج من واتساب — إيقاف فوري لحماية الحساب!`);
+                break;
+            }
+
+            state.targets[num] = { status: 'failed', error: err.message, at: new Date().toISOString() };
+            saveState(state);
+
+            if (consecutiveErrors >= CONFIG.maxConsecutiveErrors) {
+                log(`🛑 إيقاف تلقائي بعد ${CONFIG.maxConsecutiveErrors} أخطاء متتالية لحفظ استقرار الحساب.`);
+                break;
             }
         }
 
         if (isTest && processed >= CONFIG.testLimit) {
-            console.log(`\n🧪 انتهى وضع الاختبار (${CONFIG.testLimit} رسالة).`);
+            log(`🧪 انتهى وضع التجربة (${CONFIG.testLimit} رسائل).`);
             break;
         }
 
-        const waitSec = rand(CONFIG.delayMinSec, CONFIG.delayMaxSec);
-        process.stdout.write(`   ⏳ انتظار ${waitSec} ثانية...\r`);
-        await delay(waitSec * 1000);
+        if (state.sentToday < limit && !isStopping) {
+            const waitSec = rand(CONFIG.delayMinSec, CONFIG.delayMaxSec);
+            process.stdout.write(`   ⏳ انتظار ${waitSec} ثانية...\r`);
+            await delay(waitSec * 1000);
+        }
     }
 
-    console.log('\n✅ انتهت الجلسة.');
-    for (const s of sessions) { try { s.sock.end(); } catch (_) {} }
+    log('\n✅ انتهت الجلسة.');
+    try { sock.end(); } catch (_) {}
+    currentSock = null;
     releaseLock();
 }
 
@@ -379,34 +471,52 @@ async function menu() {
 
     while (true) {
         console.log('\n╔══════════════════════════════════════╗');
-        console.log('║      بوت تانية ثانوي أزهر v4.0      ║');
+        console.log('║      بوت تانية ثانوي أزهر v6.0      ║');
+        console.log('║        01207309047 (حساب واحد)       ║');
         console.log('╠══════════════════════════════════════╣');
-        console.log('║ 1) ربط الحسابات (Pairing Code)       ║');
-        console.log('║ 2) تجربة سريعة (10 رسائل فقط)        ║');
-        console.log('║ 3) تشغيل الإرسال الكامل              ║');
-        console.log('║ 4) عرض الحالة والتقدم                ║');
-        console.log('║ 5) خروج                              ║');
+        console.log('║ 1) ربط الحساب (Pairing Code)         ║');
+        console.log('║ 2) تجربة سريعة (5 رسائل فقط)         ║');
+        console.log('║ 3) تشغيل الإرسال اليومي (حد 25)      ║');
+        console.log('║ 4) إعادة محاولة الأرقام الفاشلة      ║');
+        console.log('║ 5) عرض الحالة والتقدم                ║');
+        console.log('║ 6) حذف الجلسة لإعادة الربط           ║');
+        console.log('║ 7) خروج                              ║');
         console.log('╚══════════════════════════════════════╝');
         const choice = (await ask('👉 اختر رقم: ')).trim();
 
-        if (choice === '1') { rl.close(); return pairAll(); }
-        if (choice === '2') { rl.close(); return runBroadcast(true); }
-        if (choice === '3') { rl.close(); return runBroadcast(false); }
-        if (choice === '4') { showStatus(); continue; }
-        if (choice === '5') { rl.close(); process.exit(0); }
+        if (choice === '1') { rl.close(); return pairAccount(); }
+        if (choice === '2') { rl.close(); return runBroadcast('test'); }
+        if (choice === '3') { rl.close(); return runBroadcast('run'); }
+        if (choice === '4') { rl.close(); return runBroadcast('retry'); }
+        if (choice === '5') { showStatus(); continue; }
+        if (choice === '6') { resetAuth(); continue; }
+        if (choice === '7') { rl.close(); process.exit(0); }
         console.log('❌ اختيار غير صحيح.');
     }
 }
 
-process.on('SIGINT', () => { releaseLock(); process.exit(0); });
-process.on('SIGTERM', () => { releaseLock(); process.exit(0); });
+// ================= الإغلاق الآمن =================
+function gracefulShutdown(signal) {
+    if (isStopping) return;
+    isStopping = true;
+    log(`\n⏹ تم استلام ${signal} — إغلاق آمن...`);
+    if (currentSock) {
+        try { currentSock.end(); } catch (_) {}
+    }
+    releaseLock();
+    process.exit(0);
+}
 
-// تشغيل مباشر حسب الوسيط أو القائمة
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+
 (async () => {
-    const args = process.argv.slice(2);
-    if (args.includes('pair')) return pairAll();
-    if (args.includes('test')) return runBroadcast(true);
-    if (args.includes('run')) return runBroadcast(false);
-    if (args.includes('status')) return showStatus();
+    const cmd = process.argv[2];
+    if (cmd === 'pair') return pairAccount();
+    if (cmd === 'reset') return resetAuth();
+    if (cmd === 'test') return runBroadcast('test');
+    if (cmd === 'run') return runBroadcast('run');
+    if (cmd === 'retry') return runBroadcast('retry');
+    if (cmd === 'status') return showStatus();
     return menu();
 })();
