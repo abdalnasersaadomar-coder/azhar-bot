@@ -1,61 +1,47 @@
-'use strict';
-
-const makeWASocket = require('@whiskeysockets/baileys').default;
-const {
+import makeWASocket, {
     useMultiFileAuthState,
     makeCacheableSignalKeyStore,
     DisconnectReason,
     fetchLatestBaileysVersion,
     delay
-} = require('@whiskeysockets/baileys');
-const pino = require('pino');
-const fs = require('fs');
-const path = require('path');
-const readline = require('readline');
+} from '@whiskeysockets/baileys';
+import pino from 'pino';
+import fs from 'fs';
+import path from 'path';
+import readline from 'readline';
 
-// ================= الإعدادات الأساسية =================
-const DEFAULT_ACCOUNTS = [
-    {
-        id: 'acc1',
-        name: 'الأساسي - مصري',
-        phone: '201207309047',
-        enabled: true,
-        dailyLimit: 25
-    }
-];
+// ================= الإعدادات الافتراضية =================
+const ACCOUNT = {
+    id: 'acc1',
+    name: 'الأساسي - مصري',
+    phone: '201207309047'
+};
 
-const CONFIG = {
-    defaultLimitPerDay: 25,     // الحد اليومي الافتراضي لكل حساب
-    testLimit: 5,               // إجمالي رسائل وضع التجربة
-    delayMinSec: 60,            // أقل فاصل زمني بين كل رسالة من نفس الحساب (ثانية)
-    delayMaxSec: 120,           // أكبر فاصل زمني بين كل رسالة من نفس الحساب (ثانية)
-    composingMinSec: 2,         // أقل مدة إظهار "جاري الكتابة..."
-    composingMaxSec: 5,         // أكبر مدة إظهار "جاري الكتابة..."
-    pauseAfterMessages: 8,      // استراحة إضافية لكل حساب بعد كل X رسائل
-    pauseMinSec: 240,           // أقل مدة استراحة (4 دقائق)
-    pauseMaxSec: 480,           // أكبر مدة استراحة (8 دقائق)
-    workStartHour: 9,           // بداية ساعات الإرسال (9 صباحاً)
-    workEndHour: 21,            // نهاية ساعات الإرسال (9 مساءً)
-    defaultCountryCode: '20',   // مصر: لتحويل 01XXXXXXXXX تلقائياً إلى 201XXXXXXXXX
-    checkOnWhatsApp: true,      // يُعطَّل تلقائياً للحساب إذا أرجع bad-request
-    sendOptOutReply: true,      // إرسال رد تأكيد لطيف مرة واحدة لمن يرسل "إيقاف"
-    maxConsecutiveErrors: 3,    // إيقاف تلقائي للحساب عند 3 أخطاء متتالية
+const DEFAULT_CONFIG = {
+    limitPerDay: 25,
+    testLimit: 5,
+    delayMinSec: 60,
+    delayMaxSec: 120,
+    composingMinSec: 2,
+    composingMaxSec: 4,
+    enableWorkingHours: false, // 24 ساعة
+    workStartHour: 0,
+    workEndHour: 24,
+    checkOnWhatsApp: true,
+    maxConsecutiveErrors: 3,
     pairMaxRestarts: 3,
-    reconnectMaxAttempts: 4,
+    reconnectMaxAttempts: 3,
     connectTimeoutMs: 120000,
-    maxLogBytes: 5 * 1024 * 1024,
     numbersFile: 'numbers.txt',
-    accountsFile: 'accounts.json',
     messageFile: 'message.txt'
 };
 
-// صياغات متعددة + دعم Spintax {خيار1|خيار2} لتقليل تكرار النص حرفياً
-const DEFAULT_MESSAGE_TEMPLATES = [
-    "{📢|🎓|✨} دعوة لطلاب الصف الثاني الثانوي الأزهري\n\n" +
-    "{السلام عليكم ورحمة الله وبركاته|أهلاً وسهلاً بكم زملاءنا الأعزاء} 🌹\n\n" +
-    "ندعوكم للانضمام إلى جروبنا التعليمي المخصص لطلاب الصف الثاني الثانوي الأزهري:\n" +
-    "🎓 *جروب تانية ثانوي أزهر*\n\n" +
-    "هدفنا نجمع زملاءنا في مكان واحد لتبادل:\n" +
+const DEFAULT_MESSAGE =
+    "📢 دعوة لطلاب الصف الثاني الثانوي الأزهري\n\n" +
+    "السلام عليكم ورحمة الله وبركاته 🌹\n\n" +
+    "إلى زملائنا طلاب الصف الثاني الثانوي الأزهري، ندعوكم للانضمام إلى جروبنا التعليمي المخصص لطلاب الصف الثاني الثانوي الأزهري.\n\n" +
+    "🎓 جروب تانية ثانوي أزهر\n\n" +
+    "هدفنا إننا نجمع زملاءنا في مكان واحد لتبادل:\n" +
     "📚 الملخصات والمذكرات التعليمية.\n" +
     "📝 المراجعات والمعلومات الدراسية.\n" +
     "💡 المناقشات وتبادل الفوائد.\n" +
@@ -64,236 +50,234 @@ const DEFAULT_MESSAGE_TEMPLATES = [
     "https://chat.whatsapp.com/Di77Y4bbdyiByvQmUvIYeg?s=cl&p=a&iam=2\n\n" +
     "✨ وجودك معانا إضافة لينا، ونتمنى لك دوام التوفيق والنجاح.\n\n" +
     "إدارة الجروب 🌹\n\n" +
-    "(إذا لا ترغب في استلام رسائل أخرى، أرسل كلمة: إيقاف)"
-];
+    "(إذا لا ترغب في استلام رسائل أخرى، أرسل كلمة: إيقاف)";
 
 const OPT_OUT_WORDS = ['إيقاف', 'ايقاف', 'إلغاء', 'الغاء', 'وقف', 'لا', 'stop', 'unsubscribe'];
-const OPT_OUT_REPLY_TEXT = 'تم إيقاف إرسال الرسائل إليك بنجاح، نعتذر عن أي إزعاج ونتمنى لك التوفيق 🌹';
 
+const CONFIG_FILE = 'config.json';
 const AUTH_DIR = 'auth';
 const STATE_FILE = 'state.json';
-const STATE_BACKUP_FILE = 'state.bak.json';
 const LOCK_FILE = 'bot.lock';
 const LOG_FILE = 'bot.log';
+const REPORT_FILE = 'report.txt';
+const BACKUP_DIR = 'backups';
+const START_TIME = Date.now();
 
-const C = {
-    reset: '\x1b[0m',
-    green: '\x1b[32m',
-    yellow: '\x1b[33m',
-    red: '\x1b[31m',
-    cyan: '\x1b[36m',
-    gray: '\x1b[90m',
-    bold: '\x1b[1m'
-};
+function readCustomConfig() {
+    if (!fs.existsSync(CONFIG_FILE)) return {};
+    try {
+        return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    } catch (err) {
+        console.error(`⚠ تعذر قراءة ${CONFIG_FILE}: ${err.message}`);
+        return {};
+    }
+}
+
+function loadMessageText(filePath) {
+    const file = filePath || DEFAULT_CONFIG.messageFile;
+    if (fs.existsSync(file)) {
+        const text = fs.readFileSync(file, 'utf8').trim();
+        if (text) return text;
+    }
+    const custom = readCustomConfig();
+    return custom.messageText || DEFAULT_MESSAGE;
+}
+
+const initialCustom = readCustomConfig();
+const CONFIG = { ...DEFAULT_CONFIG, ...initialCustom };
+CONFIG.messageText = loadMessageText(CONFIG.messageFile);
+
+function saveConfigPatch(patch) {
+    const current = readCustomConfig();
+    const updated = { ...DEFAULT_CONFIG, ...current, ...patch };
+    atomicWrite(CONFIG_FILE, JSON.stringify(updated, null, 2) + '\n');
+    Object.assign(CONFIG, updated);
+    CONFIG.messageText = loadMessageText(CONFIG.messageFile);
+}
 
 const logger = pino({ level: 'silent' });
 const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
-const todayStr = () => {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-};
+const todayStr = () => new Date().toISOString().slice(0, 10);
 
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 
 let isStopping = false;
-let cachedWaVersion = null;
-const sessions = new Map();
+let isPaused = false;
+let currentMode = 'idle';
+let sessionCtx = { sock: null, alive: false, reconnecting: false };
+const botReplyIds = new Set();
 
-// ================= أدوات مساعدة عامة =================
-function rotateLogIfNeeded() {
+// ================= أدوات مساعدة =================
+function log(msg) {
+    const time = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    console.log(msg);
     try {
-        if (!fs.existsSync(LOG_FILE)) return;
-        const size = fs.statSync(LOG_FILE).size;
-        if (size > CONFIG.maxLogBytes) {
-            const oldFile = `${LOG_FILE}.old`;
-            try { fs.unlinkSync(oldFile); } catch (_) {}
-            fs.renameSync(LOG_FILE, oldFile);
-        }
+        fs.appendFileSync(LOG_FILE, `[${time}] ${msg}\n`, 'utf8');
     } catch (_) {}
 }
 
-function log(msg, level = 'info') {
-    const now = new Date();
-    const time = `${todayStr()} ${now.toTimeString().slice(0, 8)}`;
-    const plain = String(msg).replace(/\x1b\[[0-9;]*m/g, '');
-    const color = level === 'error' ? C.red : level === 'warn' ? C.yellow : level === 'ok' ? C.green : '';
-    console.log(color ? `${color}${msg}${C.reset}` : msg);
-    try {
-        rotateLogIfNeeded();
-        fs.appendFileSync(LOG_FILE, `[${time}] ${plain}\n`, 'utf8');
-    } catch (_) {}
-}
-
-function atomicWrite(file, content, createBackup = false) {
-    if (createBackup && fs.existsSync(file)) {
-        try { fs.copyFileSync(file, STATE_BACKUP_FILE); } catch (_) {}
-    }
-    const tmp = `${file}.${process.pid}.tmp`;
+function atomicWrite(file, content) {
+    const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, content, 'utf8');
     fs.renameSync(tmp, file);
 }
 
-function normalizePhone(raw) {
-    let digits = String(raw || '').replace(/\D/g, '');
-    if (digits.startsWith('00')) digits = digits.slice(2);
-    if (CONFIG.defaultCountryCode === '20' && /^01[0125]\d{8}$/.test(digits)) {
-        digits = '20' + digits.slice(1);
-    }
-    if (digits.length < 10 || digits.length > 15) return null;
-    return digits;
+function formatUptime() {
+    const sec = Math.floor((Date.now() - START_TIME) / 1000);
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return `${h}س ${m}د ${s}ث`;
 }
 
-function loadAccounts() {
-    if (fs.existsSync(CONFIG.accountsFile)) {
+function loadState() {
+    if (fs.existsSync(STATE_FILE)) {
         try {
-            const list = JSON.parse(fs.readFileSync(CONFIG.accountsFile, 'utf8'));
-            if (Array.isArray(list) && list.length > 0) {
-                return list.map(a => ({
-                    id: String(a.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, ''),
-                    name: String(a.name || a.id || '').trim(),
-                    phone: normalizePhone(a.phone) || String(a.phone || '').replace(/\D/g, ''),
-                    enabled: a.enabled !== false,
-                    dailyLimit: Math.max(1, Number(a.dailyLimit) || CONFIG.defaultLimitPerDay)
-                })).filter(a => a.id && a.phone);
+            const s = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+            if (s.date !== todayStr()) {
+                s.date = todayStr();
+                s.sentToday = 0;
             }
-        } catch (err) {
-            log(`⚠ تعذر قراءة ${CONFIG.accountsFile}: ${err.message}`, 'warn');
-        }
-    }
-    return DEFAULT_ACCOUNTS.map(a => ({ ...a }));
-}
-
-function saveAccounts(accounts) {
-    atomicWrite(CONFIG.accountsFile, JSON.stringify(accounts, null, 2));
-}
-
-function loadMessageTemplates() {
-    if (fs.existsSync(CONFIG.messageFile)) {
-        try {
-            const raw = fs.readFileSync(CONFIG.messageFile, 'utf8').trim();
-            if (raw) {
-                const parts = raw.split(/\r?\n={3,}\r?\n/).map(p => p.trim()).filter(Boolean);
-                if (parts.length > 0) return parts;
-            }
-        } catch (err) {
-            log(`⚠ تعذر قراءة ${CONFIG.messageFile}: ${err.message}`, 'warn');
-        }
-    }
-    return DEFAULT_MESSAGE_TEMPLATES;
-}
-
-function buildMessage(templates, contact) {
-    let tpl = templates[rand(0, templates.length - 1)];
-    const name = (contact?.name || '').trim();
-
-    if (tpl.includes('{name}')) {
-        tpl = tpl.replace(/\{name\}/g, name || 'زميلنا');
-    }
-
-    tpl = tpl.replace(/\{([^{}|]+(?:\|[^{}|]+)+)\}/g, (_, group) => {
-        const choices = group.split('|');
-        return choices[rand(0, choices.length - 1)].trim();
-    });
-
-    return tpl.trim();
-}
-
-function parseStateFile(file, accounts) {
-    const raw = fs.readFileSync(file, 'utf8');
-    const s = JSON.parse(raw);
-    const today = todayStr();
-
-    s.targets = s.targets || {};
-    s.doNotContact = Array.isArray(s.doNotContact) ? s.doNotContact : [];
-    s.repliedOptOut = Array.isArray(s.repliedOptOut) ? s.repliedOptOut : [];
-    s.sentTodayByAccount = (s.sentTodayByAccount && typeof s.sentTodayByAccount === 'object')
-        ? s.sentTodayByAccount
-        : {};
-
-    if (typeof s.sentToday === 'number' && Object.keys(s.sentTodayByAccount).length === 0 && accounts[0]) {
-        s.sentTodayByAccount[accounts[0].id] = s.sentToday;
-    }
-
-    if (s.date !== today) {
-        s.date = today;
-        s.sentTodayByAccount = {};
-        s.sentToday = 0;
-    }
-
-    for (const acc of accounts) {
-        s.sentTodayByAccount[acc.id] = Number(s.sentTodayByAccount[acc.id]) || 0;
-    }
-    return s;
-}
-
-function loadState(accounts = loadAccounts()) {
-    for (const file of [STATE_FILE, STATE_BACKUP_FILE]) {
-        if (!fs.existsSync(file)) continue;
-        try {
-            const s = parseStateFile(file, accounts);
-            if (file === STATE_BACKUP_FILE) {
-                log(`⚠ تم استعادة الحالة تلقائياً من النسخة الاحتياطية ${STATE_BACKUP_FILE}.`, 'warn');
-            }
+            s.targets = s.targets || {};
+            s.doNotContact = Array.isArray(s.doNotContact) ? s.doNotContact : [];
+            s.sentToday = Number(s.sentToday) || 0;
             return s;
         } catch (err) {
-            log(`⚠ تعذر قراءة ${file}: ${err.message}`, 'warn');
+            log(`⚠ تعذر قراءة ${STATE_FILE}: ${err.message}`);
         }
     }
-    const sentTodayByAccount = {};
-    for (const acc of accounts) sentTodayByAccount[acc.id] = 0;
-    return {
-        date: todayStr(),
-        sentToday: 0,
-        sentTodayByAccount,
-        targets: {},
-        doNotContact: [],
-        repliedOptOut: []
-    };
+    return { date: todayStr(), sentToday: 0, targets: {}, doNotContact: [] };
 }
 
 function saveState(state) {
-    state.sentToday = Object.values(state.sentTodayByAccount || {})
-        .reduce((sum, n) => sum + (Number(n) || 0), 0);
-    atomicWrite(STATE_FILE, JSON.stringify(state, null, 2), true);
+    atomicWrite(STATE_FILE, JSON.stringify(state, null, 2));
 }
 
 function loadNumbers() {
-    if (!fs.existsSync(CONFIG.numbersFile)) {
-        log(`❌ ملف ${CONFIG.numbersFile} غير موجود!`, 'error');
-        process.exit(1);
+    if (!fs.existsSync(CONFIG.numbersFile)) return [];
+    return [...new Set(
+        fs.readFileSync(CONFIG.numbersFile, 'utf8')
+            .split(/\r?\n/)
+            .map(s => s.replace(/\D/g, ''))
+            .filter(s => s.length >= 10 && s.length <= 15)
+    )];
+}
+
+function cleanPhone(raw) {
+    const num = String(raw || '').replace(/\D/g, '');
+    return num.length >= 10 && num.length <= 15 ? num : null;
+}
+
+function addNumber(raw) {
+    const num = cleanPhone(raw);
+    if (!num) return { ok: false, msg: '❌ رقم غير صالح. مثال: `add 2010XXXXXXXX`' };
+    const existing = loadNumbers();
+    if (existing.includes(num)) return { ok: true, msg: `ℹ️ الرقم \`${num}\` موجود بالفعل.` };
+    fs.appendFileSync(CONFIG.numbersFile, `\n${num}`, 'utf8');
+    log(`✅ تم إضافة الرقم ${num} إلى ${CONFIG.numbersFile}.`);
+    return { ok: true, msg: `✅ تمت إضافة الرقم \`${num}\` بنجاح.` };
+}
+
+function blockNumber(raw) {
+    const num = cleanPhone(raw);
+    if (!num) return { ok: false, msg: '❌ رقم غير صالح. مثال: `block 2010XXXXXXXX`' };
+    const state = loadState();
+    if (!state.doNotContact.includes(num)) {
+        state.doNotContact.push(num);
+        saveState(state);
+        log(`🚫 تم إضافة ${num} لقائمة عدم الإزعاج.`);
+        return { ok: true, msg: `🚫 تمت إضافة \`${num}\` لقائمة عدم الإزعاج.` };
     }
-    const lines = fs.readFileSync(CONFIG.numbersFile, 'utf8').split(/\r?\n/);
-    const map = new Map();
-    for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('#')) continue;
-        const parts = line.split(/[,;|]/);
-        const phone = normalizePhone(parts[0]);
-        if (!phone) continue;
-        const name = (parts[1] || '').trim();
-        if (!map.has(phone)) {
-            map.set(phone, { phone, name });
-        } else if (name && !map.get(phone).name) {
-            map.get(phone).name = name;
+    return { ok: true, msg: `ℹ️ الرقم \`${num}\` موجود بالفعل في القائمة.` };
+}
+
+function unblockNumber(raw) {
+    const num = cleanPhone(raw);
+    if (!num) return { ok: false, msg: '❌ رقم غير صالح. مثال: `unopt 2010XXXXXXXX`' };
+    const state = loadState();
+    const before = state.doNotContact.length;
+    state.doNotContact = state.doNotContact.filter(n => n !== num);
+    if (state.doNotContact.length !== before) {
+        saveState(state);
+        log(`✅ تم إزالة ${num} من قائمة عدم الإزعاج.`);
+        return { ok: true, msg: `✅ تمت إزالة \`${num}\` من قائمة عدم الإزعاج.` };
+    }
+    return { ok: true, msg: `ℹ️ الرقم \`${num}\` غير موجود في القائمة.` };
+}
+
+function clearFailedTargets() {
+    const state = loadState();
+    let count = 0;
+    for (const [num, info] of Object.entries(state.targets)) {
+        if (info?.status === 'failed') {
+            delete state.targets[num];
+            count++;
         }
     }
-    return [...map.values()];
+    saveState(state);
+    log(`♻ تم مسح حالة الفشل عن ${count} رقم.`);
+    return `♻️ تم مسح حالة الفشل عن *${count}* رقم (جاهزون لإعادة المحاولة).`;
+}
+
+function setDailyLimit(raw) {
+    const val = parseInt(String(raw || '').trim(), 10);
+    if (!Number.isInteger(val) || val < 1 || val > 500) {
+        return { ok: false, msg: '❌ أدخل رقماً بين 1 و 500.\nمثال: `limit 30`' };
+    }
+    saveConfigPatch({ limitPerDay: val });
+    log(`✅ تم تغيير الحد اليومي إلى ${val} رسالة/يوم.`);
+    return { ok: true, msg: `✅ تم تحديث الحد اليومي إلى *${val}* رسالة/يوم وحفظه تلقائياً.` };
+}
+
+function setDelayRange(minRaw, maxRaw) {
+    const min = parseInt(String(minRaw || '').trim(), 10);
+    const max = parseInt(String(maxRaw || '').trim(), 10);
+    if (!Number.isInteger(min) || !Number.isInteger(max) || min < 5 || max < min) {
+        return { ok: false, msg: '❌ قيم غير صالحة.\nمثال: `delay 45 90`' };
+    }
+    saveConfigPatch({ delayMinSec: min, delayMaxSec: max });
+    log(`✅ تم تغيير الفاصل الزمني إلى ${min}–${max} ثانية.`);
+    return { ok: true, msg: `⏱️ تم تحديث الفاصل الزمني إلى *${min}–${max}* ثانية.` };
+}
+
+function createBackup() {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const dir = path.join(BACKUP_DIR, stamp);
+    fs.mkdirSync(dir, { recursive: true });
+    let copied = 0;
+    for (const f of [STATE_FILE, CONFIG_FILE, CONFIG.numbersFile, CONFIG.messageFile]) {
+        if (fs.existsSync(f)) {
+            fs.copyFileSync(f, path.join(dir, path.basename(f)));
+            copied++;
+        }
+    }
+    log(`💾 تم إنشاء نسخة احتياطية (${copied} ملفات) في: ${dir}`);
+    return `💾 تم حفظ نسخة احتياطية (*${copied}* ملفات)\n📁 \`${dir}\``;
+}
+
+function getSummary() {
+    const numbers = loadNumbers();
+    const state = loadState();
+    const targets = state.targets || {};
+
+    const sent = Object.values(targets).filter(t => t.status === 'sent').length;
+    const skipped = Object.values(targets).filter(t => t.status === 'skipped').length;
+    const failed = Object.values(targets).filter(t => t.status === 'failed').length;
+    const remaining = numbers.filter(n => !targets[n] && !state.doNotContact.includes(n)).length;
+
+    return { numbers, state, sent, skipped, failed, remaining };
 }
 
 function isWithinWorkingHours() {
+    if (!CONFIG.enableWorkingHours) return true;
     const hour = new Date().getHours();
     return hour >= CONFIG.workStartHour && hour < CONFIG.workEndHour;
 }
 
-function msUntilNextWorkStart() {
+function msUntilTomorrow() {
     const now = new Date();
-    const next = new Date(now);
-    next.setHours(CONFIG.workStartHour, 0, 5, 0);
-    if (next <= now) next.setDate(next.getDate() + 1);
-    return next.getTime() - now.getTime();
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 1, 0);
+    return Math.max(60000, tomorrow.getTime() - now.getTime());
 }
 
 function acquireLock() {
@@ -304,7 +288,7 @@ function acquireLock() {
             try { process.kill(pid, 0); alive = true; } catch (_) {}
         }
         if (alive && pid !== process.pid) {
-            log(`🛑 البوت شغال بالفعل (PID: ${pid})`, 'error');
+            console.error(`🛑 البوت شغال بالفعل (PID: ${pid})`);
             process.exit(1);
         }
     }
@@ -312,20 +296,15 @@ function acquireLock() {
 }
 
 function releaseLock() {
-    try {
-        if (fs.existsSync(LOCK_FILE)) {
-            const pid = parseInt(fs.readFileSync(LOCK_FILE, 'utf8'), 10);
-            if (pid === process.pid || Number.isNaN(pid)) fs.unlinkSync(LOCK_FILE);
-        }
-    } catch (_) {}
+    try { fs.unlinkSync(LOCK_FILE); } catch (_) {}
 }
 
-function getAuthPath(accountId) {
-    return path.join(AUTH_DIR, accountId);
+function getAuthPath() {
+    return path.join(AUTH_DIR, ACCOUNT.id);
 }
 
-function isRegistered(accountId) {
-    const credsPath = path.join(getAuthPath(accountId), 'creds.json');
+function isRegistered() {
+    const credsPath = path.join(getAuthPath(), 'creds.json');
     if (!fs.existsSync(credsPath)) return false;
     try {
         const creds = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
@@ -335,49 +314,111 @@ function isRegistered(accountId) {
     }
 }
 
-function resetAuth(targetId = null) {
-    const accounts = loadAccounts();
-    if (!targetId || targetId === 'all') {
-        for (const acc of accounts) {
-            const dir = getAuthPath(acc.id);
-            if (fs.existsSync(dir)) {
-                fs.rmSync(dir, { recursive: true, force: true });
-                log(`🧹 تم حذف جلسة [${acc.id}] ${acc.name} بنجاح.`, 'ok');
-            }
-        }
-        return;
-    }
-    const acc = accounts.find(a => a.id === targetId);
-    const dir = getAuthPath(targetId);
+function resetAuth() {
+    const dir = getAuthPath();
     if (fs.existsSync(dir)) {
         fs.rmSync(dir, { recursive: true, force: true });
-        log(`🧹 تم حذف جلسة [${targetId}] ${acc ? acc.name : ''} بنجاح.`, 'ok');
+        log(`🧹 تم حذف جلسة ${ACCOUNT.name} بنجاح.`);
     } else {
-        log(`ℹ لا توجد جلسة محفوظة لـ [${targetId}].`, 'warn');
+        console.log('ℹ لا توجد جلسة محفوظة حالياً.');
     }
 }
 
-function cleanupSocket(sock) {
-    if (!sock) return;
-    try { sock.ev.removeAllListeners(); } catch (_) {}
-    try { sock.end(); } catch (_) {}
+// ================= نصوص لوحة التحكم (واتساب) =================
+function buildMenuCard() {
+    const { numbers, state, sent, remaining } = getSummary();
+    const runState = isPaused ? '⏸️ متوقف مؤقتاً' : `🟢 نشط (${currentMode})`;
+    const hoursLabel = CONFIG.enableWorkingHours
+        ? `${CONFIG.workStartHour}:00 - ${CONFIG.workEndHour}:00`
+        : '24 ساعة';
+
+    return (
+        `┏━━━━━━━━━━━━━━━━━━━━┓\n` +
+        `┃  ⚡ *لوحة تحكم البوت v10*  ┃\n` +
+        `┗━━━━━━━━━━━━━━━━━━━━┛\n` +
+        `📱 *الحساب:* +${ACCOUNT.phone}\n` +
+        `🚦 *الحالة:* ${runState}\n` +
+        `⏱️ *مدة التشغيل:* ${formatUptime()}\n` +
+        `📊 *اليوم:* ${state.sentToday}/${CONFIG.limitPerDay}  |  *المتبقي:* ${remaining}\n` +
+        `✅ *تم:* ${sent}  |  *الإجمالي:* ${numbers.length}\n` +
+        `🕒 *ساعات العمل:* ${hoursLabel}\n` +
+        `──────────────────────\n` +
+        `🎛️ *أوامر التحكم الفوري:*\n` +
+        `▸ \`status\` — إحصائيات تفصيلية\n` +
+        `▸ \`pause\` — إيقاف الإرسال مؤقتاً\n` +
+        `▸ \`resume\` — استئناف الإرسال\n` +
+        `▸ \`ping\` — فحص اتصال البوت\n\n` +
+        `⚙️ *أوامر الإعدادات:*\n` +
+        `▸ \`limit 30\` — تغيير الحد اليومي\n` +
+        `▸ \`delay 45 90\` — تغيير الانتظار (ث)\n` +
+        `▸ \`config\` — عرض الإعدادات الحالية\n\n` +
+        `📋 *إدارة الأرقام والملفات:*\n` +
+        `▸ \`add 2010...\` — إضافة رقم\n` +
+        `▸ \`block 2010...\` — حظر رقم محلياً\n` +
+        `▸ \`unopt 2010...\` — إزالة من الإيقاف\n` +
+        `▸ \`optout\` — قائمة عدم الإزعاج\n` +
+        `▸ \`clearfailed\` — تصفير الفاشلين\n` +
+        `▸ \`report\` — تقرير كامل\n` +
+        `▸ \`backup\` — نسخة احتياطية\n` +
+        `──────────────────────\n` +
+        `💡 _اكتب أي أمر مباشرة هنا في محادثة نفسك._`
+    );
 }
 
-// ================= إدارة اتصال واتساب =================
-async function getWaVersion() {
-    if (cachedWaVersion) return cachedWaVersion;
-    try {
-        const latest = await fetchLatestBaileysVersion();
-        cachedWaVersion = latest.version;
-    } catch (_) {}
-    return cachedWaVersion;
+function buildStatusCard() {
+    const { numbers, state, sent, skipped, failed, remaining } = getSummary();
+    const runState = isPaused ? '⏸️ متوقف مؤقتاً' : `🟢 نشط (${currentMode})`;
+    const pct = numbers.length ? Math.round(((sent + skipped) / numbers.length) * 100) : 0;
+
+    return (
+        `📊 *تقرير الحالة التفصيلي*\n` +
+        `──────────────────────\n` +
+        `🚦 الحالة: *${runState}*\n` +
+        `📅 التاريخ: \`${state.date}\`\n` +
+        `⏱️ وقت التشغيل: ${formatUptime()}\n` +
+        `📈 التقدم العام: *${pct}%*\n` +
+        `──────────────────────\n` +
+        `📋 إجمالي الأرقام: *${numbers.length}*\n` +
+        `✅ تم الإرسال: *${sent}*\n` +
+        `📤 رسائل اليوم: *${state.sentToday}/${CONFIG.limitPerDay}*\n` +
+        `⏭️ مش على واتساب: *${skipped}*\n` +
+        `❌ فاشلة: *${failed}*\n` +
+        `🚫 عدم إزعاج: *${state.doNotContact.length}*\n` +
+        `⏳ متبقي: *${remaining}*\n` +
+        `──────────────────────`
+    );
 }
 
-async function openSocket(account, requestCode = false) {
-    const authPath = getAuthPath(account.id);
+function buildConfigCard() {
+    const hoursLabel = CONFIG.enableWorkingHours
+        ? `${CONFIG.workStartHour}:00 - ${CONFIG.workEndHour}:00`
+        : '24 ساعة (مستمر)';
+    const msgSrc = fs.existsSync(CONFIG.messageFile) ? CONFIG.messageFile : 'النص الافتراضي';
+    return (
+        `⚙️ *الإعدادات الحالية*\n` +
+        `──────────────────────\n` +
+        `▸ الحد اليومي: *${CONFIG.limitPerDay}* رسالة\n` +
+        `▸ حد التجربة: *${CONFIG.testLimit}* رسائل\n` +
+        `▸ الفاصل الزمني: *${CONFIG.delayMinSec}–${CONFIG.delayMaxSec}* ثانية\n` +
+        `▸ ساعات العمل: *${hoursLabel}*\n` +
+        `▸ فحص onWhatsApp: *${CONFIG.checkOnWhatsApp ? 'مفعّل' : 'موقوف'}*\n` +
+        `▸ حد الأخطاء المتتالية: *${CONFIG.maxConsecutiveErrors}*\n` +
+        `▸ مصدر الرسالة: \`${msgSrc}\`\n` +
+        `──────────────────────`
+    );
+}
+
+// ================= واتساب =================
+async function openSocket(requestCode = false) {
+    const authPath = getAuthPath();
     fs.mkdirSync(authPath, { recursive: true });
     const { state, saveCreds } = await useMultiFileAuthState(authPath);
-    const version = await getWaVersion();
+
+    let version;
+    try {
+        const latest = await fetchLatestBaileysVersion();
+        version = latest.version;
+    } catch (_) {}
 
     const sock = makeWASocket({
         version,
@@ -389,8 +430,6 @@ async function openSocket(account, requestCode = false) {
         logger,
         browser: ['Ubuntu', 'Chrome', '20.0.04'],
         defaultQueryTimeoutMs: 60000,
-        connectTimeoutMs: 60000,
-        keepAliveIntervalMs: 30000,
         syncFullHistory: false,
         markOnlineOnConnect: false,
         generateHighQualityLinkPreview: false
@@ -400,13 +439,13 @@ async function openSocket(account, requestCode = false) {
 
     if (requestCode && !sock.authState.creds.registered) {
         await delay(1500);
-        const code = await sock.requestPairingCode(account.phone);
+        const code = await sock.requestPairingCode(ACCOUNT.phone);
         const formatted = code.match(/.{1,4}/g)?.join('-') || code;
-        console.log(`\n${C.cyan}════════════════════════════════════════${C.reset}`);
-        console.log(`${C.bold}🔑 رمز الاقتران ([${account.id}] ${account.name} - +${account.phone}):${C.reset}`);
-        console.log(`   👉  ${C.green}${C.bold}${formatted}${C.reset}`);
+        console.log('\n════════════════════════════════════════');
+        console.log(`🔑 رمز الاقتران (${ACCOUNT.name} - +${ACCOUNT.phone}):`);
+        console.log(`   👉  ${formatted}`);
         console.log('📲 واتساب ← الأجهزة المرتبطة ← ربط جهاز ← الربط برقم الهاتف');
-        console.log(`${C.cyan}════════════════════════════════════════${C.reset}\n`);
+        console.log('════════════════════════════════════════\n');
     }
 
     return sock;
@@ -447,342 +486,404 @@ function waitForOpen(sock, timeoutMs = CONFIG.connectTimeoutMs) {
     });
 }
 
-async function connectWithRestart(account, requestCode = false) {
-    let sock = await openSocket(account, requestCode);
+async function connectWithRestart(requestCode = false) {
+    let sock = await openSocket(requestCode);
     for (let attempt = 0; attempt <= CONFIG.pairMaxRestarts; attempt++) {
         const status = await waitForOpen(sock);
         if (status === 'open') return sock;
 
         if (status === 'restart') {
-            log(`🔄 [${account.id}] استلام كود 515 — جاري إعادة الفتح لإكمال الاتصال...`, 'warn');
-            cleanupSocket(sock);
+            log('🔄 تم استلام كود 515 — جاري إعادة الفتح لإكمال الاتصال...');
+            try { sock.end(); } catch (_) {}
             await delay(1200);
-            sock = await openSocket(account, false);
+            sock = await openSocket(false);
         }
     }
-    cleanupSocket(sock);
-    throw new Error(`[${account.id}] تجاوز الحد الأقصى لمحاولات إعادة الفتح بعد 515`);
+    try { sock.end(); } catch (_) {}
+    throw new Error('تجاوز الحد الأقصى لمحاولات إعادة الفتح بعد 515');
 }
 
-function attachOptOutListener(account, sock, state) {
+function isSelfChat(sock, remoteJid) {
+    if (!remoteJid || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') return false;
+    const chatUser = remoteJid.split('@')[0].split(':')[0];
+    const myId = (sock.user?.id || '').split('@')[0].split(':')[0];
+    const myLid = (sock.user?.lid || '').split('@')[0].split(':')[0];
+    return (
+        chatUser === ACCOUNT.phone ||
+        (myId && chatUser === myId) ||
+        (myLid && chatUser === myLid)
+    );
+}
+
+async function sendPanelReply(sock, jid, text) {
+    try {
+        const sent = await sock.sendMessage(jid, { text });
+        if (sent?.key?.id) {
+            botReplyIds.add(sent.key.id);
+            if (botReplyIds.size > 200) {
+                const first = botReplyIds.values().next().value;
+                botReplyIds.delete(first);
+            }
+        }
+    } catch (e) {
+        log(`⚠ فشل إرسال رد لوحة التحكم: ${e.message}`);
+    }
+}
+
+async function handleSelfCommand(sock, jid, rawText) {
+    const clean = rawText.trim().replace(/^[./!]/, '');
+    const parts = clean.split(/\s+/);
+    const cmd = (parts[0] || '').toLowerCase();
+    const arg1 = parts[1];
+    const arg2 = parts[2];
+
+    if (['menu', 'help', 'القائمة', 'اوامر', 'أوامر'].includes(cmd)) {
+        return sendPanelReply(sock, jid, buildMenuCard());
+    }
+    if (['status', 'stat', 'حالة', 'الحالة'].includes(cmd)) {
+        return sendPanelReply(sock, jid, buildStatusCard());
+    }
+    if (['report', 'تقرير'].includes(cmd)) {
+        exportReport();
+        return sendPanelReply(sock, jid, buildStatusCard() + `\n💾 تم حفظ نسخة في \`${REPORT_FILE}\``);
+    }
+    if (['config', 'اعدادات', 'إعدادات'].includes(cmd)) {
+        return sendPanelReply(sock, jid, buildConfigCard());
+    }
+    if (['ping', 'فحص'].includes(cmd)) {
+        return sendPanelReply(sock, jid, `🟢 *البوت شغال ومتصل*\n⏱️ مدة التشغيل: ${formatUptime()}\n🚦 الوضع: ${isPaused ? 'متوقف مؤقتاً' : currentMode}`);
+    }
+    if (['pause', 'ايقاف', 'إيقاف'].includes(cmd)) {
+        isPaused = true;
+        log('⏸️ تم إيقاف الإرسال مؤقتاً من لوحة تحكم واتساب.');
+        return sendPanelReply(sock, jid, '⏸️ *تم إيقاف الإرسال مؤقتاً.*\nأرسل `resume` للاستئناف في أي وقت.');
+    }
+    if (['resume', 'استئناف', 'تشغيل'].includes(cmd)) {
+        isPaused = false;
+        log('▶️ تم استئناف الإرسال من لوحة تحكم واتساب.');
+        return sendPanelReply(sock, jid, '▶️ *تم استئناف الإرسال بنجاح.*');
+    }
+    if (['limit', 'حد'].includes(cmd)) {
+        const res = setDailyLimit(arg1);
+        return sendPanelReply(sock, jid, res.msg);
+    }
+    if (['delay', 'انتظار'].includes(cmd)) {
+        const res = setDelayRange(arg1, arg2);
+        return sendPanelReply(sock, jid, res.msg);
+    }
+    if (['add', 'اضف', 'أضف'].includes(cmd)) {
+        const res = addNumber(arg1);
+        return sendPanelReply(sock, jid, res.msg);
+    }
+    if (['block', 'حظر'].includes(cmd)) {
+        const res = blockNumber(arg1);
+        return sendPanelReply(sock, jid, res.msg);
+    }
+    if (['unopt', 'سماح'].includes(cmd)) {
+        const res = unblockNumber(arg1);
+        return sendPanelReply(sock, jid, res.msg);
+    }
+    if (['optout', 'المستبعدين'].includes(cmd)) {
+        const state = loadState();
+        if (state.doNotContact.length === 0) {
+            return sendPanelReply(sock, jid, 'ℹ️ قائمة عدم الإزعاج فارغة حالياً.');
+        }
+        const preview = state.doNotContact.slice(0, 30).map(n => `• \`${n}\``).join('\n');
+        return sendPanelReply(sock, jid, `🚫 *قائمة عدم الإزعاج (${state.doNotContact.length}):*\n${preview}`);
+    }
+    if (['clearfailed', 'clear-failed'].includes(cmd)) {
+        const msg = clearFailedTargets();
+        return sendPanelReply(sock, jid, msg);
+    }
+    if (['backup', 'نسخة'].includes(cmd)) {
+        const msg = createBackup();
+        return sendPanelReply(sock, jid, msg);
+    }
+}
+
+function attachMessageHandlers(sock, state) {
     sock.ev.on('messages.upsert', async ({ messages }) => {
         for (const msg of messages || []) {
-            if (!msg.message || msg.key?.fromMe) continue;
+            if (!msg.message) continue;
+            if (msg.key?.id && botReplyIds.has(msg.key.id)) continue;
+
             const jid = msg.key?.remoteJid || '';
-            if (jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
+            if (!jid || jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
 
             const text = (
                 msg.message.conversation ||
                 msg.message.extendedTextMessage?.text ||
                 ''
-            ).trim().toLowerCase();
-
+            ).trim();
             if (!text) continue;
-            if (!OPT_OUT_WORDS.some(w => text === w.toLowerCase())) continue;
 
-            const senderNum = normalizePhone(jid.split('@')[0]);
-            if (!senderNum) continue;
-
-            let changed = false;
-            if (!state.doNotContact.includes(senderNum)) {
-                state.doNotContact.push(senderNum);
-                changed = true;
-                log(`🚫 [${account.id}] إضافة ${senderNum} لقائمة عدم الإزعاج بناءً على طلبه.`, 'warn');
+            // لوحة تحكم الواتساب (مراسلة نفسك)
+            if (msg.key?.fromMe && isSelfChat(sock, jid)) {
+                await handleSelfCommand(sock, jid, text);
+                continue;
             }
 
-            if (CONFIG.sendOptOutReply && !state.repliedOptOut.includes(senderNum)) {
-                state.repliedOptOut.push(senderNum);
-                changed = true;
-                try {
-                    await sock.sendMessage(jid, { text: OPT_OUT_REPLY_TEXT });
-                } catch (_) {}
+            // مستمع عدم الإزعاج للرسائل الواردة من الآخرين
+            if (!msg.key?.fromMe) {
+                const lower = text.toLowerCase();
+                if (OPT_OUT_WORDS.some(w => lower === w.toLowerCase())) {
+                    const senderNum = jid.split('@')[0].replace(/\D/g, '');
+                    if (senderNum && !state.doNotContact.includes(senderNum)) {
+                        state.doNotContact.push(senderNum);
+                        saveState(state);
+                        log(`🚫 تم إضافة ${senderNum} لقائمة عدم الإزعاج بناءً على طلبه.`);
+                    }
+                }
             }
-
-            if (changed) saveState(state);
         }
     });
 }
 
-function attachAutoReconnect(account, state) {
-    const ctx = sessions.get(account.id);
-    if (!ctx || !ctx.sock) return;
-
-    ctx.sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
-        if (connection !== 'close' || isStopping || !ctx.alive || ctx.reconnecting) return;
-
-        const code = lastDisconnect?.error?.output?.statusCode;
-        if (code === DisconnectReason.loggedOut || code === 401) {
-            ctx.alive = false;
-            log(`🛑 [${account.id}] تم تسجيل الخروج من الحساب (401) — إيقاف هذه الجلسة فقط.`, 'error');
+function attachAutoReconnect(state) {
+    if (!sessionCtx.sock) return;
+    sessionCtx.sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
+        if (connection !== 'close' || isStopping || !sessionCtx.alive || sessionCtx.reconnecting) {
             return;
         }
 
-        ctx.reconnecting = true;
-        log(`⚠ [${account.id}] انقطع الاتصال (كود: ${code}) — جاري إعادة التوصيل...`, 'warn');
+        const code = lastDisconnect?.error?.output?.statusCode;
+        if (code === DisconnectReason.loggedOut || code === 401) {
+            sessionCtx.alive = false;
+            log('🛑 تم تسجيل الخروج من الحساب (401) — إيقاف الجلسة.');
+            return;
+        }
+
+        sessionCtx.reconnecting = true;
+        log(`⚠ انقطع الاتصال (كود: ${code}) — جاري إعادة التوصيل...`);
 
         let ok = false;
         for (let attempt = 1; attempt <= CONFIG.reconnectMaxAttempts; attempt++) {
             if (isStopping) break;
-            const backoffMs = Math.min(attempt * 6000, 30000) + rand(500, 2500);
-            await delay(backoffMs);
+            await delay(attempt * 5000);
             try {
-                cleanupSocket(ctx.sock);
-                const newSock = await connectWithRestart(account, false);
-                ctx.sock = newSock;
-                ctx.reconnecting = false;
-                attachOptOutListener(account, newSock, state);
-                attachAutoReconnect(account, state);
-                log(`✅ [${account.id}] تم إعادة الاتصال بنجاح (محاولة ${attempt}).`, 'ok');
+                const newSock = await connectWithRestart(false);
+                sessionCtx.sock = newSock;
+                sessionCtx.reconnecting = false;
+                attachMessageHandlers(newSock, state);
+                attachAutoReconnect(state);
+                log(`✅ تم إعادة الاتصال بنجاح (محاولة ${attempt}).`);
                 ok = true;
                 break;
             } catch (e) {
-                log(`⚠ [${account.id}] فشل إعادة الاتصال (${attempt}/${CONFIG.reconnectMaxAttempts}): ${e.message}`, 'warn');
+                log(`⚠ فشل إعادة الاتصال (${attempt}/${CONFIG.reconnectMaxAttempts}): ${e.message}`);
             }
         }
 
         if (!ok) {
-            ctx.reconnecting = false;
-            ctx.alive = false;
-            log(`❌ [${account.id}] فشل كل محاولات إعادة الاتصال — إيقاف هذا الحساب.`, 'error');
+            sessionCtx.reconnecting = false;
+            sessionCtx.alive = false;
+            log('❌ فشل كل محاولات إعادة الاتصال.');
         }
     });
 }
 
 // ================= الأوامر والتقارير =================
-async function pairAccount(account) {
-    if (isRegistered(account.id)) {
-        log(`✅ [${account.id}] ${account.name} (+${account.phone}) مربوط بالفعل.`, 'ok');
+async function pairAccount() {
+    if (isRegistered()) {
+        log(`✅ الحساب ${ACCOUNT.name} (+${ACCOUNT.phone}) مربوط بالفعل.`);
         return;
     }
 
-    log(`▶ بدء ربط [${account.id}] ${account.name} (+${account.phone})...`);
+    log(`▶ بدء ربط ${ACCOUNT.name} (+${ACCOUNT.phone})...`);
     try {
-        const sock = await connectWithRestart(account, true);
-        log(`✅ [${account.id}] تم ربط ${account.name} بنجاح!`, 'ok');
+        const sock = await connectWithRestart(true);
+        sessionCtx.sock = sock;
+        log(`✅ تم ربط ${ACCOUNT.name} بنجاح!`);
         await delay(1500);
-        cleanupSocket(sock);
+        try { sock.end(); } catch (_) {}
+        sessionCtx.sock = null;
     } catch (e) {
-        log(`❌ [${account.id}] فشل الربط: ${e.message}`, 'error');
-    }
-}
-
-async function pairAll(targetId = null) {
-    const accounts = loadAccounts();
-    const list = targetId ? accounts.filter(a => a.id === targetId) : accounts;
-    if (list.length === 0) {
-        log(`❌ لا يوجد حساب بالمعرّف: ${targetId}`, 'error');
-        return;
-    }
-    for (const acc of list) {
-        await pairAccount(acc);
+        log(`❌ فشل الربط: ${e.message}`);
     }
 }
 
 function showStatus() {
-    const accounts = loadAccounts();
-    const numbers = loadNumbers();
-    const state = loadState(accounts);
-    const targets = state.targets || {};
+    const { numbers, state, sent, skipped, failed, remaining } = getSummary();
+    const hoursLabel = CONFIG.enableWorkingHours
+        ? `${CONFIG.workStartHour}:00 - ${CONFIG.workEndHour}:00`
+        : '24 ساعة (مستمر)';
 
-    const sent = Object.values(targets).filter(t => t.status === 'sent').length;
-    const skipped = Object.values(targets).filter(t => t.status === 'skipped').length;
-    const failed = Object.values(targets).filter(t => t.status === 'failed').length;
-    const remaining = numbers.filter(n => !targets[n.phone] && !state.doNotContact.includes(n.phone)).length;
-
-    const activeAccs = accounts.filter(a => a.enabled && isRegistered(a.id));
-    const totalLimit = activeAccs.reduce((sum, a) => sum + a.dailyLimit, 0);
-    const totalSentToday = accounts.reduce((sum, a) => sum + (state.sentTodayByAccount[a.id] || 0), 0);
-
-    console.log(`\n${C.cyan}══════════════════════════════════════════════${C.reset}`);
-    console.log(`📅 التاريخ: ${state.date} | 🕒 ساعات العمل: ${CONFIG.workStartHour}:00 - ${CONFIG.workEndHour}:00`);
-    console.log(`👥 الحسابات (${accounts.length}) | القادرة على الإرسال اليوم: ${activeAccs.length}`);
-    for (const acc of accounts) {
-        const reg = isRegistered(acc.id) ? `${C.green}مربوط${C.reset}` : `${C.gray}غير مربوط${C.reset}`;
-        const en = acc.enabled ? '' : ` ${C.yellow}[موقوف]${C.reset}`;
-        const count = state.sentTodayByAccount[acc.id] || 0;
-        console.log(`   • [${acc.id}] ${acc.name} (+${acc.phone}) — ${reg}${en} | اليوم: ${count}/${acc.dailyLimit}`);
-    }
-    console.log(`${C.gray}──────────────────────────────────────────────${C.reset}`);
-    console.log(`📊 إجمالي رسائل اليوم: ${C.bold}${totalSentToday}/${totalLimit || CONFIG.defaultLimitPerDay}${C.reset}`);
-    console.log(`📋 إجمالي الأرقام الصالحة: ${numbers.length}`);
+    console.log('\n════════════════════════════════════════');
+    console.log(`📱 الحساب: ${ACCOUNT.name} (+${ACCOUNT.phone})`);
+    console.log(`🔗 الحالة: ${isRegistered() ? '🟢 مربوط' : '⚪ غير مربوط'}`);
+    console.log(`📅 التاريخ: ${state.date}`);
+    console.log(`🕒 ساعات العمل: ${hoursLabel}`);
+    console.log(`📊 رسائل اليوم: ${state.sentToday}/${CONFIG.limitPerDay}`);
+    console.log(`⏱ الفاصل: ${CONFIG.delayMinSec}–${CONFIG.delayMaxSec} ثانية`);
+    console.log(`📋 إجمالي الأرقام: ${numbers.length}`);
     console.log(`✅ تم الإرسال: ${sent}`);
     console.log(`⏭  مش على واتساب: ${skipped}`);
     console.log(`🚫 قائمة عدم الإزعاج: ${state.doNotContact.length}`);
     console.log(`❌ فشل: ${failed}`);
     console.log(`⏳ متبقي: ${remaining}`);
-    console.log(`${C.cyan}══════════════════════════════════════════════${C.reset}\n`);
+    console.log('════════════════════════════════════════\n');
 }
 
-function exportCsvReport() {
-    const accounts = loadAccounts();
-    const state = loadState(accounts);
-    const outFile = `report_${todayStr()}.csv`;
-    const escapeCsv = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-
-    const rows = [['phone', 'status', 'account', 'at', 'error'].map(escapeCsv).join(',')];
-    for (const [phone, info] of Object.entries(state.targets || {})) {
-        rows.push([phone, info.status, info.by || '', info.at || '', info.error || ''].map(escapeCsv).join(','));
-    }
-    for (const phone of state.doNotContact || []) {
-        rows.push([phone, 'opt_out', '', '', ''].map(escapeCsv).join(','));
-    }
-
-    fs.writeFileSync(outFile, '\uFEFF' + rows.join('\n'), 'utf8');
-    log(`📄 تم تصدير التقرير بنجاح إلى: ${outFile}`, 'ok');
+function exportReport() {
+    const { numbers, state, sent, skipped, failed, remaining } = getSummary();
+    const lines = [
+        `تقرير بوت تانية ثانوي أزهر (${todayStr()})`,
+        '========================================',
+        `الحساب: ${ACCOUNT.name} (+${ACCOUNT.phone})`,
+        `إجمالي الأرقام: ${numbers.length}`,
+        `تم الإرسال: ${sent}`,
+        `رسائل اليوم: ${state.sentToday}/${CONFIG.limitPerDay}`,
+        `الفاصل الزمني: ${CONFIG.delayMinSec}–${CONFIG.delayMaxSec} ثانية`,
+        `مش على واتساب: ${skipped}`,
+        `فشل: ${failed}`,
+        `عدم إزعاج (opt-out): ${state.doNotContact.length}`,
+        `متبقي: ${remaining}`,
+        '========================================'
+    ];
+    fs.writeFileSync(REPORT_FILE, lines.join('\n') + '\n', 'utf8');
+    console.log(`✅ تم حفظ التقرير في ${REPORT_FILE}`);
 }
 
-async function runBroadcast(mode = 'run', waitForWindow = false) {
+function showOptOut() {
+    const state = loadState();
+    if (state.doNotContact.length === 0) {
+        console.log('ℹ قائمة عدم الإزعاج فارغة حالياً.');
+        return;
+    }
+    console.log(`🚫 الأرقام التي طلبت الإيقاف (${state.doNotContact.length}):`);
+    state.doNotContact.forEach(n => console.log(`   • ${n}`));
+}
+
+async function waitWhileReconnecting() {
+    while (sessionCtx.reconnecting && !isStopping) {
+        await delay(1000);
+    }
+}
+
+async function runPanelOnly() {
+    if (!isRegistered()) {
+        console.error('❌ الحساب غير مربوط! نفّذ: node index.js pair');
+        return;
+    }
+    acquireLock();
+    currentMode = 'panel';
+    const state = loadState();
+    try {
+        const sock = await connectWithRestart(false);
+        sessionCtx = { sock, alive: true, reconnecting: false };
+        attachMessageHandlers(sock, state);
+        attachAutoReconnect(state);
+        log('🎛️ لوحة تحكم الواتساب شغالة الآن! افتح شات نفسك واكتب: menu');
+        while (!isStopping && sessionCtx.alive) {
+            await delay(5000);
+        }
+    } catch (e) {
+        log(`❌ فشل تشغيل لوحة التحكم: ${e.message}`);
+    } finally {
+        releaseLock();
+    }
+}
+
+async function runBroadcast(mode = 'run') {
     const isTest = mode === 'test';
     const isRetry = mode === 'retry';
 
-    const accounts = loadAccounts();
-    const usableAccounts = accounts.filter(a => a.enabled && isRegistered(a.id));
-
-    if (usableAccounts.length === 0) {
-        log('❌ لا توجد حسابات مفعّلة ومربوطة! نفّذ: node index.js pair', 'error');
+    if (!isRegistered()) {
+        console.error('❌ الحساب غير مربوط! نفّذ: node index.js pair');
         return;
     }
 
     if (!isTest && !isWithinWorkingHours()) {
-        if (!waitForWindow) {
-            log(`🌙 خارج ساعات العمل (${CONFIG.workStartHour}:00 - ${CONFIG.workEndHour}:00). استخدم --wait للانتظار التلقائي.`, 'warn');
-            return;
-        }
-        const waitMs = msUntilNextWorkStart();
-        const mins = Math.ceil(waitMs / 60000);
-        log(`🕒 خارج ساعات العمل — سيتم الانتظار تلقائياً ${mins} دقيقة حتى الساعة ${CONFIG.workStartHour}:00...`, 'warn');
-        const endAt = Date.now() + waitMs;
-        while (!isStopping && Date.now() < endAt) {
-            await delay(Math.min(30000, Math.max(1000, endAt - Date.now())));
-        }
-        if (isStopping) return;
+        log(`🌙 خارج ساعات العمل (${CONFIG.workStartHour}:00 - ${CONFIG.workEndHour}:00).`);
+        return;
     }
 
     acquireLock();
+    currentMode = mode;
+    CONFIG.messageText = loadMessageText(CONFIG.messageFile);
     const numbers = loadNumbers();
-    const state = loadState(accounts);
-    const templates = loadMessageTemplates();
+    const state = loadState();
+    const limit = isTest ? Math.min(CONFIG.testLimit, CONFIG.limitPerDay) : CONFIG.limitPerDay;
+
+    if (state.sentToday >= limit) {
+        log(`🛑 وصلت للحد اليومي (${state.sentToday}/${limit}).`);
+        releaseLock();
+        return;
+    }
 
     const queue = (isRetry
-        ? numbers.filter(n => state.targets[n.phone]?.status === 'failed')
-        : numbers.filter(n => !state.targets[n.phone])
-    ).filter(n => !state.doNotContact.includes(n.phone));
+        ? numbers.filter(n => state.targets[n]?.status === 'failed')
+        : numbers.filter(n => !state.targets[n])
+    ).filter(n => !state.doNotContact.includes(n));
 
-    log(`\n📋 الأرقام: ${numbers.length} | قائمة التشغيل (${mode}): ${queue.length} | الحسابات النشطة: ${usableAccounts.length} | القوالب: ${templates.length}`);
+    log(`\n📋 الإجمالي: ${numbers.length} | قائمة التشغيل (${mode}): ${queue.length} | الحد اليومي: ${limit}`);
     if (queue.length === 0) {
-        log('✅ لا توجد أرقام في قائمة التشغيل الحالية.', 'ok');
+        log('✅ لا توجد أرقام في قائمة التشغيل الحالية.');
         releaseLock();
         return;
     }
 
-    sessions.clear();
-    for (const acc of usableAccounts) {
-        const limit = isTest ? Math.min(CONFIG.testLimit, acc.dailyLimit) : acc.dailyLimit;
-        const sentAcc = state.sentTodayByAccount[acc.id] || 0;
-        if (sentAcc >= limit) {
-            log(`🛑 [${acc.id}] وصل للحد اليومي (${sentAcc}/${limit}) — سيتم تخطيه اليوم.`, 'warn');
-            continue;
-        }
-        try {
-            log(`🔌 جاري الاتصال بـ [${acc.id}] ${acc.name}...`);
-            const sock = await connectWithRestart(acc, false);
-            sessions.set(acc.id, {
-                account: acc,
-                sock,
-                limit,
-                alive: true,
-                reconnecting: false,
-                checkOnWhatsAppEnabled: CONFIG.checkOnWhatsApp,
-                consecutiveErrors: 0,
-                sentInSession: 0,
-                nextAllowedAt: 0
-            });
-            attachOptOutListener(acc, sock, state);
-            attachAutoReconnect(acc, state);
-            log(`✅ [${acc.id}] متصل وجاهز.`, 'ok');
-        } catch (e) {
-            log(`❌ [${acc.id}] فشل الاتصال: ${e.message}`, 'error');
-        }
-    }
-
-    const activeContexts = () => [...sessions.values()].filter(ctx => {
-        if (!ctx.alive) return false;
-        return (state.sentTodayByAccount[ctx.account.id] || 0) < ctx.limit;
-    });
-
-    if (activeContexts().length === 0) {
-        log('🛑 لا توجد جلسات نشطة قادرة على الإرسال حالياً.', 'warn');
+    try {
+        console.log(`🔌 جاري الاتصال بـ ${ACCOUNT.name}...`);
+        const sock = await connectWithRestart(false);
+        sessionCtx = { sock, alive: true, reconnecting: false };
+        attachMessageHandlers(sock, state);
+        attachAutoReconnect(state);
+        log('✅ متصل وجاهز! (اكتب menu في شات نفسك للتحكم)');
+    } catch (e) {
+        log(`❌ فشل الاتصال: ${e.message}`);
         releaseLock();
         return;
     }
 
-    let queueIdx = 0;
+    let checkOnWhatsAppEnabled = CONFIG.checkOnWhatsApp;
+    let consecutiveErrors = 0;
     let processed = 0;
-    let totalSentInRun = 0;
-    let rrCursor = 0;
 
-    while (!isStopping && queueIdx < queue.length) {
+    for (const num of queue) {
+        while (isPaused && !isStopping && sessionCtx.alive) {
+            await delay(2000);
+        }
+        if (isStopping || !sessionCtx.alive) break;
+        await waitWhileReconnecting();
+        if (isStopping || !sessionCtx.alive) break;
+
         if (!isTest && !isWithinWorkingHours()) {
-            log(`🌙 انتهت ساعات العمل — إيقاف آمن وحفظ التقدم.`, 'warn');
+            log('🌙 انتهت ساعات العمل — إيقاف آمن وحفظ التقدم.');
             break;
         }
-        if (isTest && totalSentInRun >= CONFIG.testLimit) {
-            log(`🧪 انتهى وضع التجربة (${CONFIG.testLimit} رسائل).`, 'ok');
+        const activeLimit = isTest ? Math.min(CONFIG.testLimit, CONFIG.limitPerDay) : CONFIG.limitPerDay;
+        if (state.sentToday >= activeLimit) {
+            log(`🛑 تم الوصول للحد اليومي (${state.sentToday}/${activeLimit}).`);
             break;
         }
-
-        const eligible = activeContexts();
-        if (eligible.length === 0) {
-            log('🛑 كل الحسابات النشطة وصلت للحد اليومي أو توقفت.', 'warn');
-            break;
-        }
-
-        const now = Date.now();
-        let chosen = null;
-        for (let i = 0; i < eligible.length; i++) {
-            const candidate = eligible[(rrCursor + i) % eligible.length];
-            if (!candidate.reconnecting && now >= candidate.nextAllowedAt) {
-                chosen = candidate;
-                rrCursor = (rrCursor + i + 1) % eligible.length;
-                break;
-            }
-        }
-
-        if (!chosen) {
-            await delay(1000);
-            continue;
-        }
-
-        const contact = queue[queueIdx++];
-        const num = contact.phone;
         if (state.doNotContact.includes(num)) continue;
 
-        const acc = chosen.account;
         const jidInput = `${num}@s.whatsapp.net`;
         let targetJid = jidInput;
         let step = 'init';
 
         try {
-            if (chosen.checkOnWhatsAppEnabled) {
+            if (checkOnWhatsAppEnabled) {
                 step = 'onWhatsApp';
                 try {
-                    const res = await chosen.sock.onWhatsApp(num);
+                    const res = await sessionCtx.sock.onWhatsApp(num);
                     const check = Array.isArray(res) ? res[0] : null;
                     if (!check?.exists) {
-                        state.targets[num] = { status: 'skipped', by: acc.id, at: new Date().toISOString() };
+                        state.targets[num] = { status: 'skipped', at: new Date().toISOString() };
                         saveState(state);
                         processed++;
-                        chosen.consecutiveErrors = 0;
-                        chosen.nextAllowedAt = Date.now() + rand(4, 8) * 1000;
-                        log(`[${acc.id}] ${num} ⏭ مش على واتساب`);
+                        consecutiveErrors = 0;
+                        log(`${num} ⏭ مش على واتساب`);
+                        await delay(rand(4, 8) * 1000);
                         continue;
                     }
                     targetJid = check.jid || jidInput;
                 } catch (checkErr) {
                     const msg = checkErr?.message || String(checkErr);
                     if (/bad-request|400/i.test(msg)) {
-                        chosen.checkOnWhatsAppEnabled = false;
-                        log(`⚠ [${acc.id}] onWhatsApp أرجعت bad-request — سيتم تخطي الفحص تلقائياً لهذا الحساب.`, 'warn');
+                        checkOnWhatsAppEnabled = false;
+                        log('⚠ onWhatsApp أرجعت bad-request — سيتم تخطي الفحص تلقائياً والإرسال مباشرة.');
                     } else {
                         throw checkErr;
                     }
@@ -790,112 +891,80 @@ async function runBroadcast(mode = 'run', waitForWindow = false) {
             }
 
             try {
-                await chosen.sock.sendPresenceUpdate('composing', targetJid);
+                await sessionCtx.sock.sendPresenceUpdate('composing', targetJid);
                 await delay(rand(CONFIG.composingMinSec, CONFIG.composingMaxSec) * 1000);
             } catch (_) {}
 
             step = 'sendMessage';
-            const messageText = buildMessage(templates, contact);
-            await chosen.sock.sendMessage(targetJid, { text: messageText });
-            await chosen.sock.sendPresenceUpdate('paused', targetJid).catch(() => {});
+            await sessionCtx.sock.sendMessage(targetJid, { text: CONFIG.messageText });
+            await sessionCtx.sock.sendPresenceUpdate('paused', targetJid).catch(() => {});
 
-            state.sentTodayByAccount[acc.id] = (state.sentTodayByAccount[acc.id] || 0) + 1;
-            state.targets[num] = {
-                status: 'sent',
-                by: acc.id,
-                jid: targetJid,
-                at: new Date().toISOString()
-            };
+            state.sentToday += 1;
+            state.targets[num] = { status: 'sent', jid: targetJid, at: new Date().toISOString() };
             saveState(state);
             processed++;
-            totalSentInRun++;
-            chosen.sentInSession += 1;
-            chosen.consecutiveErrors = 0;
-
-            let waitSec = rand(CONFIG.delayMinSec, CONFIG.delayMaxSec);
-            let restNote = '';
-            if (CONFIG.pauseAfterMessages > 0 && chosen.sentInSession % CONFIG.pauseAfterMessages === 0) {
-                waitSec = rand(CONFIG.pauseMinSec, CONFIG.pauseMaxSec);
-                restNote = ` (استراحة أمان)`;
-            }
-
-            chosen.nextAllowedAt = Date.now() + waitSec * 1000;
-            log(`[${acc.id}] ${num} ✅ (${state.sentTodayByAccount[acc.id]}/${chosen.limit}) | ${processed}/${queue.length} | انتظار ${waitSec}ث${restNote}`, 'ok');
+            consecutiveErrors = 0;
+            log(`${num} ✅ (${state.sentToday}/${activeLimit}) | ${processed}/${queue.length}`);
         } catch (err) {
-            chosen.consecutiveErrors += 1;
+            consecutiveErrors += 1;
             const code = err?.output?.statusCode || err?.data?.statusCode || '';
             const codeText = code ? ` (${code})` : '';
-            log(`[${acc.id}] ${num} ❌ [${step}] ${err.message}${codeText} (أخطاء متتالية: ${chosen.consecutiveErrors}/${CONFIG.maxConsecutiveErrors})`, 'error');
+            log(`${num} ❌ [${step}] ${err.message}${codeText} (أخطاء متتالية: ${consecutiveErrors}/${CONFIG.maxConsecutiveErrors})`);
 
             if (/banned|blocked|forbidden|logged out|401|429/i.test(`${err.message} ${code}`)) {
-                log(`🛑 [${acc.id}] تنبيه حرج من واتساب — إيقاف هذا الحساب فقط لحمايته!`, 'error');
-                chosen.alive = false;
-                queueIdx--;
-                continue;
+                log('🛑 تنبيه حرج من واتساب — إيقاف فوري لحماية الحساب!');
+                break;
             }
 
-            state.targets[num] = {
-                status: 'failed',
-                by: acc.id,
-                step,
-                error: err.message,
-                at: new Date().toISOString()
-            };
+            state.targets[num] = { status: 'failed', step, error: err.message, at: new Date().toISOString() };
             saveState(state);
 
-            if (chosen.consecutiveErrors >= CONFIG.maxConsecutiveErrors) {
-                log(`🛑 [${acc.id}] إيقاف تلقائي لهذا الحساب بعد ${CONFIG.maxConsecutiveErrors} أخطاء متتالية.`, 'error');
-                chosen.alive = false;
-            } else {
-                chosen.nextAllowedAt = Date.now() + rand(15, 30) * 1000;
+            if (consecutiveErrors >= CONFIG.maxConsecutiveErrors) {
+                log(`🛑 إيقاف تلقائي بعد ${CONFIG.maxConsecutiveErrors} أخطاء متتالية لحفظ استقرار الحساب.`);
+                break;
             }
+        }
+
+        if (isTest && processed >= CONFIG.testLimit) {
+            log(`🧪 انتهى وضع التجربة (${CONFIG.testLimit} رسائل).`);
+            break;
+        }
+
+        if (state.sentToday < activeLimit && !isStopping && sessionCtx.alive) {
+            const waitSec = rand(CONFIG.delayMinSec, CONFIG.delayMaxSec);
+            process.stdout.write(`   ⏳ انتظار ${waitSec} ثانية...\r`);
+            await delay(waitSec * 1000);
         }
     }
 
-    log('\n✅ انتهت الجلسة.', 'ok');
-    for (const ctx of sessions.values()) {
-        ctx.alive = false;
-        cleanupSocket(ctx.sock);
-        ctx.sock = null;
+    log('\n✅ انتهت الجلسة.');
+    currentMode = 'idle';
+    sessionCtx.alive = false;
+    if (sessionCtx.sock) {
+        try { sessionCtx.sock.end(); } catch (_) {}
+        sessionCtx.sock = null;
     }
     releaseLock();
 }
 
-// ================= إدارة الحسابات =================
-async function addAccountInteractive(ask) {
-    const accounts = loadAccounts();
-    const defaultId = `acc${accounts.length + 1}`;
-    const id = ((await ask(`معرّف الحساب (الافتراضي: ${defaultId}): `)).trim() || defaultId).replace(/[^a-zA-Z0-9_-]/g, '');
-    if (accounts.some(a => a.id === id)) {
-        log(`❌ المعرّف ${id} مستخدم بالفعل.`, 'error');
-        return;
+async function runDaemon() {
+    log('🔄 بدء وضع التشغيل المستمر 24 ساعة (daemon) مع لوحة تحكم واتساب...');
+    while (!isStopping) {
+        await runBroadcast('run');
+        if (isStopping) break;
+        const { remaining, state } = getSummary();
+        if (remaining === 0) {
+            log('🎉 تمت معالجة كل الأرقام! سيفحص مجدداً بعد ساعة.');
+            await delay(3600000);
+        } else if (state.sentToday >= CONFIG.limitPerDay) {
+            const waitMs = msUntilTomorrow();
+            log(`⏳ انتهى الحد اليومي (${state.sentToday}/${CONFIG.limitPerDay}). الانتظار ${Math.round(waitMs / 60000)} دقيقة حتى اليوم الجديد...`);
+            await delay(waitMs);
+        } else {
+            log('⏳ إعادة المحاولة بعد 30 دقيقة...');
+            await delay(1800000);
+        }
     }
-    const name = (await ask('اسم الحساب (مثال: الثاني - مصري): ')).trim() || id;
-    const rawPhone = (await ask('رقم الهاتف (مثال: 010XXXXXXXX أو 2010XXXXXXXX): ')).trim();
-    const phone = normalizePhone(rawPhone);
-    if (!phone) {
-        log('❌ رقم الهاتف غير صحيح.', 'error');
-        return;
-    }
-    const limitRaw = (await ask(`الحد اليومي لهذا الحساب (الافتراضي: ${CONFIG.defaultLimitPerDay}): `)).trim();
-    const dailyLimit = Math.max(1, Number(limitRaw) || CONFIG.defaultLimitPerDay);
-
-    accounts.push({ id, name, phone, enabled: true, dailyLimit });
-    saveAccounts(accounts);
-    log(`➕ تم إضافة الحساب [${id}] ${name} (+${phone}) بحد يومي ${dailyLimit}.`, 'ok');
-}
-
-async function toggleAccountInteractive(ask) {
-    const accounts = loadAccounts();
-    const target = (await ask('اكتب معرّف الحساب لتفعيله/إيقافه (مثل acc2): ')).trim();
-    const acc = accounts.find(a => a.id === target);
-    if (!acc) {
-        log(`❌ لا يوجد حساب بالمعرّف: ${target}`, 'error');
-        return;
-    }
-    acc.enabled = !acc.enabled;
-    saveAccounts(accounts);
-    log(`${acc.enabled ? '🟢 تم تفعيل' : '🟡 تم إيقاف'} الحساب [${acc.id}] ${acc.name}.`, 'ok');
 }
 
 // ================= القائمة التفاعلية =================
@@ -904,54 +973,64 @@ async function menu() {
     const ask = (q) => new Promise(res => rl.question(q, res));
 
     while (true) {
-        const accounts = loadAccounts();
-        console.log(`\n${C.cyan}╔══════════════════════════════════════════╗${C.reset}`);
-        console.log(`${C.bold}║     بوت تانية ثانوي أزهر v9.0 (متطور)    ║${C.reset}`);
-        console.log(`║      الحسابات المضافة: ${String(accounts.length).padEnd(18)}║`);
-        console.log(`${C.cyan}╠══════════════════════════════════════════╣${C.reset}`);
-        console.log('║ 1) ربط الحسابات (Pairing Code)           ║');
-        console.log('║ 2) تجربة سريعة (5 رسائل إجمالي)          ║');
-        console.log('║ 3) تشغيل الإرسال اليومي (كل الأرقام)     ║');
-        console.log('║ 4) إعادة محاولة الأرقام الفاشلة          ║');
-        console.log('║ 5) عرض الحالة والتقدم لكل حساب           ║');
-        console.log('║ 6) إضافة رقم / حساب جديد                 ║');
-        console.log('║ 7) تفعيل / إيقاف حساب مؤقتاً             ║');
-        console.log('║ 8) تصدير تقرير Excel (CSV)               ║');
-        console.log('║ 9) حذف جلسة حساب لإعادة الربط            ║');
-        console.log('║ 0) خروج                                  ║');
-        console.log(`${C.cyan}╚══════════════════════════════════════════╝${C.reset}`);
+        console.log('\n╔══════════════════════════════════════╗');
+        console.log('║      بوت تانية ثانوي أزهر v10.0     ║');
+        console.log(`║  01207309047 | حد: ${String(CONFIG.limitPerDay).padEnd(3)} | Self-Panel  ║`);
+        console.log('╠══════════════════════════════════════╣');
+        console.log('║ 1) ربط الحساب (Pairing Code)         ║');
+        console.log('║ 2) تجربة سريعة                       ║');
+        console.log('║ 3) تشغيل الإرسال اليومي              ║');
+        console.log('║ 4) تشغيل مستمر 24 ساعة (daemon)      ║');
+        console.log('║ 5) لوحة تحكم واتساب فقط (panel)      ║');
+        console.log('║ 6) إعادة محاولة الأرقام الفاشلة      ║');
+        console.log('║ 7) تغيير الحد اليومي للرسائل         ║');
+        console.log('║ 8) تغيير الفاصل الزمني (ثانية)       ║');
+        console.log('║ 9) عرض الحالة والتقدم                ║');
+        console.log('║ 10) تصدير تقرير (report.txt)         ║');
+        console.log('║ 11) إنشاء نسخة احتياطية (backup)     ║');
+        console.log('║ 12) عرض قائمة عدم الإزعاج            ║');
+        console.log('║ 13) مسح حالة الفشل عن الأرقام        ║');
+        console.log('║ 14) حذف الجلسة لإعادة الربط          ║');
+        console.log('║ 0) خروج                              ║');
+        console.log('╚══════════════════════════════════════╝');
         const choice = (await ask('👉 اختر رقم: ')).trim();
 
-        if (choice === '1') {
-            const target = (await ask('اكتب معرّف الحساب (مثل acc2) أو Enter لربط الكل: ')).trim() || null;
-            rl.close();
-            return pairAll(target);
-        }
+        if (choice === '1') { rl.close(); return pairAccount(); }
         if (choice === '2') { rl.close(); return runBroadcast('test'); }
-        if (choice === '3') { rl.close(); return runBroadcast('run', false); }
-        if (choice === '4') { rl.close(); return runBroadcast('retry'); }
-        if (choice === '5') { showStatus(); continue; }
-        if (choice === '6') { await addAccountInteractive(ask); continue; }
-        if (choice === '7') { await toggleAccountInteractive(ask); continue; }
-        if (choice === '8') { exportCsvReport(); continue; }
-        if (choice === '9') {
-            const target = (await ask('معرّف الحساب المراد حذفه (أو all للكل): ')).trim();
-            resetAuth(target || null);
+        if (choice === '3') { rl.close(); return runBroadcast('run'); }
+        if (choice === '4') { rl.close(); return runDaemon(); }
+        if (choice === '5') { rl.close(); return runPanelOnly(); }
+        if (choice === '6') { rl.close(); return runBroadcast('retry'); }
+        if (choice === '7') {
+            const val = await ask(`👉 الحد اليومي الجديد (الحالي ${CONFIG.limitPerDay}): `);
+            console.log(setDailyLimit(val).msg);
             continue;
         }
+        if (choice === '8') {
+            const minV = await ask(`👉 أقل انتظار بالثواني (الحالي ${CONFIG.delayMinSec}): `);
+            const maxV = await ask(`👉 أكبر انتظار بالثواني (الحالي ${CONFIG.delayMaxSec}): `);
+            console.log(setDelayRange(minV, maxV).msg);
+            continue;
+        }
+        if (choice === '9') { showStatus(); continue; }
+        if (choice === '10') { exportReport(); continue; }
+        if (choice === '11') { console.log(createBackup()); continue; }
+        if (choice === '12') { showOptOut(); continue; }
+        if (choice === '13') { console.log(clearFailedTargets()); continue; }
+        if (choice === '14') { resetAuth(); continue; }
         if (choice === '0') { rl.close(); process.exit(0); }
-        log('❌ اختيار غير صحيح.', 'error');
+        console.log('❌ اختيار غير صحيح.');
     }
 }
 
-// ================= الإغلاق الآمن ومعالجة الأخطاء =================
+// ================= الإغلاق الآمن =================
 function gracefulShutdown(signal) {
     if (isStopping) return;
     isStopping = true;
-    log(`\n⏹ تم استلام ${signal} — إغلاق آمن وحفظ الجلسات...`, 'warn');
-    for (const ctx of sessions.values()) {
-        ctx.alive = false;
-        cleanupSocket(ctx.sock);
+    sessionCtx.alive = false;
+    log(`\n⏹ تم استلام ${signal} — إغلاق آمن...`);
+    if (sessionCtx.sock) {
+        try { sessionCtx.sock.end(); } catch (_) {}
     }
     releaseLock();
     process.exit(0);
@@ -959,25 +1038,26 @@ function gracefulShutdown(signal) {
 
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('uncaughtException', (err) => {
-    log(`⚠ خطأ غير متوقع: ${err.message}`, 'error');
-});
-process.on('unhandledRejection', (err) => {
-    log(`⚠ وعد مرفوض غير معالج: ${err?.message || err}`, 'warn');
-});
 
 (async () => {
-    const args = process.argv.slice(2);
-    const cmd = args[0];
-    const arg = args[1];
-    const waitFlag = args.includes('--wait');
-
-    if (cmd === 'pair') return pairAll(arg && !arg.startsWith('--') ? arg : null);
-    if (cmd === 'reset') return resetAuth(arg || null);
+    const [cmd, arg1, arg2] = process.argv.slice(2);
+    if (cmd === 'pair') return pairAccount();
+    if (cmd === 'reset') return resetAuth();
     if (cmd === 'test') return runBroadcast('test');
-    if (cmd === 'run') return runBroadcast('run', waitFlag);
-    if (cmd === 'retry') return runBroadcast('retry', waitFlag);
+    if (cmd === 'run') return runBroadcast('run');
+    if (cmd === 'daemon') return runDaemon();
+    if (cmd === 'panel') return runPanelOnly();
+    if (cmd === 'retry') return runBroadcast('retry');
     if (cmd === 'status') return showStatus();
-    if (cmd === 'export') return exportCsvReport();
+    if (cmd === 'config') return console.log(buildConfigCard());
+    if (cmd === 'report') return exportReport();
+    if (cmd === 'backup') return console.log(createBackup());
+    if (cmd === 'optout') return showOptOut();
+    if (cmd === 'clear-failed') return console.log(clearFailedTargets());
+    if (cmd === 'limit') return console.log(setDailyLimit(arg1).msg);
+    if (cmd === 'delay') return console.log(setDelayRange(arg1, arg2).msg);
+    if (cmd === 'add') return console.log(addNumber(arg1).msg);
+    if (cmd === 'block') return console.log(blockNumber(arg1).msg);
+    if (cmd === 'unopt') return console.log(unblockNumber(arg1).msg);
     return menu();
 })();
