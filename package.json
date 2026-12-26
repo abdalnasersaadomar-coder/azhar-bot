@@ -1,12 +1,11 @@
 {
-  "name": "azhar-bot-v2",
-  "version": "4.0.0",
+  "name": "azhar-bot",
+  "version": "15.0.0",
+  "type": "module",
   "main": "index.js",
-  "scripts": {
-    "start": "node index.js"
-  },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.18",
-    "pino": "^9.5.0"
+    "@whiskeysockets/baileys": "^6.7.16",
+    "pino": "^9.4.0",
+    "node-cron": "^3.0.3"
   }
 }
