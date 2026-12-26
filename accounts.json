@@ -1,0 +1,5 @@
+[
+  { "id": "acc1", "name": "حساب 1", "phone": "201032655643", "limitPerDay": 100 },
+  { "id": "acc2", "name": "حساب 2", "phone": "8562052883798", "limitPerDay": 100 },
+  { "id": "acc3", "name": "حساب 3", "phone": "201208200179", "limitPerDay": 100 }
+]
